@@ -1,5 +1,14 @@
 //#region @notForNpm
-import { vscodeExtMethods, activateMenuTnp, deactivateMenuTnp, vscodePatchingCodium, handleTaonRedirect, activateRecentWorkspaces } from 'tnp/src';
+import {
+  vscodeExtMethods,
+  activateMenuTnp,
+  deactivateMenuTnp,
+  vscodePatchingCodium,
+  handleTaonRedirect,
+  activateRecentWorkspaces,
+  setIsTaonProject,
+  activateCompareSelectMenu,
+} from 'tnp/src';
 import { executeCommand } from 'tnp-helpers/src'; // @backend
 import type { ExtensionContext } from 'vscode';
 const FRAMEWORK_NAME = 'taon';
@@ -14,6 +23,9 @@ export async function activate(context: ExtensionContext) {
   await activateRecentWorkspaces(context, vscode, FRAMEWORK_NAME);
 
   activateMenuTnp(context, vscode, FRAMEWORK_NAME);
+
+  await setIsTaonProject(context, vscode, FRAMEWORK_NAME);
+  activateCompareSelectMenu(context, vscode, FRAMEWORK_NAME);
 
   for (let index = 0; index < commands.length; index++) {
     const {

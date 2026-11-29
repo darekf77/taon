@@ -123,8 +123,24 @@
           "command": "taon.openRecentWorkspace",
           "title": "Taon: Open Recent Workspace",
         },
+        {
+          "command": "taon.compareVersion",
+          "title": "Compare Taon Version",
+          "icon": {
+            "light": "./icon-menu-taon.svg",
+            "dark": "./icon-menu-taon.svg",
+          },
+        },
       ],
+
       "menus": {
+        "editor/title": [
+          {
+            "command": "taon.compareVersion",
+            "group": "navigation@1",
+            "when": "tnp.isTaonProject && resourceExtname == .ts",
+          },
+        ],
         "explorer/context": [
           {
             "command": "extension.createFileTaon",
