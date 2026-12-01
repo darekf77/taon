@@ -57,7 +57,6 @@ module.exports = [
       ...angularEslintRecommended.rules,
       ...angularTemplateProcessInlineTemplates.rules,
       ...prettierConfig.rules,
-      'my/browser-imports': 'warn',
       'my/no-namespace-reexport': 'error',
       '@angular-eslint/prefer-standalone': 'off',
       '@angular-eslint/prefer-inject': 'warn',
