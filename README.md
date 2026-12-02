@@ -5,7 +5,7 @@
 TAON  **T**ypescript **A**ngular **O**rm **N**ode )
 
 
-( BETA VERSION - For early testing. )
+( RC VERSION )
 
 **Taon** 🔥🔥🔥 is a:<br>
 1. **CLI** <br>
