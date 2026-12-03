@@ -6,65 +6,77 @@ TAON  **T**ypescript **A**ngular **O**rm **N**ode )
 
 
 ( RC VERSION )
+## What is Taon?
 
-**Taon** 🔥🔥🔥 is a:<br>
-1. **CLI** <br>
-2. **Framework**<br>
-3. **Cloud**<br>
+**Taon** 🔥🔥🔥 combines three essential tools into one ecosystem:
+
+- **CLI** – development, automation, building, testing and releasing.
+- **Framework** – full-stack, isomorphic TypeScript development.
+- **Cloud** – application hosting, deployment and management.
+
+Taon provides a unified development experience for building,
+testing and deploying modern applications and libraries.
+
+### Supported application and library types
+
+| Technology | Supported artifacts / capabilities | Status |
+| --- | --- | --- |
+| [TypeScript](https://www.typescriptlang.org/) | Isomorphic libraries, backends and frontends, CLI-s | ✅ Ready |
+| [Angular](https://angular.dev/) | Angular libraries, web applications and PWAs | ✅ Ready |
+| [Node.js](https://nodejs.org/) | Backends deployable to any server with a single command (Taon Cloud) | 🧪 Local proof of concept |
+| [Cloudflare Workers](https://developers.cloudflare.com/workers/) | Serverless backends deployable with a single command | ✅ Ready |
+| [Electron](https://www.electronjs.org/) | Cross-platform desktop applications | ✅ Ready |
+| [Capacitor](https://capacitorjs.com/) | Cross-platform mobile applications | 🚧 Not ready yet |
+| [Visual Studio Code](https://code.visualstudio.com/) / [VSCodium](https://vscodium.com/) | Editor extensions | ✅ Ready |
+
+### Database support
+
+Taon provides database integration through
+[TypeORM](https://typeorm.io/), supporting both server-side
+and browser-based database environments.
+
+| Database | Environment | Mode | Status |
+| --- | --- | --- | --- |
+| [sql.js](https://sql.js.org/) | Development | Local backend | ✅ Ready |
+| [sql.js](https://sql.js.org/) | Development | Backend in the browser (WEBSQL) | ✅ Ready |
+| [sql.js](https://sql.js.org/) | Production | Dockerized backend | ✅ Ready |
+| [sql.js](https://sql.js.org/) | Production | Backend in the browser (WEBSQL) | ✅ Ready |
+| [MySQL](https://www.mysql.com/) | Production | Dockerized backend | 🚧 Not ready yet |
+| [Cloudflare D1](https://developers.cloudflare.com/d1/) | Development | Managed serverless SQL database | ✅ Ready |
+| [Cloudflare D1](https://developers.cloudflare.com/d1/) | Production | Managed serverless SQL database | ✅ Ready |
+
+### Status legend
+
+- ✅ **Ready** – implemented and available.
+- 🧪 **Proof of concept** – experimental implementation available.
+- 🚧 **Not ready yet** – planned or under development.
 
 <br>
-for building/testing/deploying modern:<br>
-<br>
-
-\+
-[TypesScript](https://www.typescriptlang.org/) isomorphic libraries/backends/frontends ✅
-
-\+
-[Angular](https://angular.io/) libraries and PWA apps ✅
-
-\+ Databases with Orm ([TypeORM](https://typeorm.io/)) <br> 
-&nbsp;- [sql.js](https://sql.js.org)<br>
-&nbsp;&nbsp;&nbsp;->  local development mode ✅<br>
-&nbsp;&nbsp;&nbsp;->  local development with backend in browser mode (WEBSQL) ✅<br>
-&nbsp;&nbsp;&nbsp;->  production dockerized mode ✅<br>
-&nbsp;&nbsp;&nbsp;->  production backend in browser mode (WEBSQL) ✅<br>
-&nbsp;- [mysql](https://www.mysql.com/)  
-&nbsp;&nbsp;&nbsp;-> production dockerized mode (NOT READY YET) <br>
-&nbsp;- [D1](https://developers.cloudflare.com/d1/)  
-&nbsp;&nbsp;&nbsp;-> production read sql db ✅<br>
-
-\+
-[NodeJS](https://nodejs.org/en/) backends deployable on any server with on command (Taon Cloud - localhost proof of concept ready)
-
-\+
-[NodeJS](https://nodejs.org/en/) backends deployable [Cloudflare Wokers®](https://developers.cloudflare.com/workers/) on command ✅
-  
-\+
-[Electron](https://www.electronjs.org/) desktop apps ✅
-
-\+
-[Capacitor](https://capacitorjs.com/) mobile apps (NOT READY YET)
-
-\+
-[Visual Studio Code](https://www.electronjs.org/)/ [VScodium](https://vscodium.com/) plugins ✅
-
-<!-- \+ Documentation websites with:<br>
-- [MkDocs](https://www.mkdocs.org/) beautifull material wrapper for *.md docs files ✅<br>
-- [Storybook](https://storybook.js.org/docs/get-started/angular) ui elements documentation (NOT READY YET)<br>
-- [Compodoc](https://compodoc.app/) docs from comments (NOT READY YET) <br> -->
-
-
 
 **[READ DOCUMENTATION](https://taon.dev/#/docs)**
 
-**Initial requirements of taon**
-1. Installed git 
+## Initial requirements for Taon
 
-2. Increased watchers limit (only on linux):
+Before using Taon, make sure you have the following:
+
+1. Git installed.
+2. Node.js installed through NVM (Node Version Manager).
+3. An increased file watcher limit (Linux only).
+
+Taon recommends increasing the Linux file watcher limit to
+1,048,576 (1 million) to avoid issues when working with large
+projects, monorepos, and multiple watch builds.
+
 ```bash
-echo fs.inotify.max_user_watches=524288 | sudo tee -a /etc/sysctl.conf && sudo sysctl -p
+echo fs.inotify.max_user_watches=1048576 | sudo tee /etc/sysctl.d/99-taon.conf
+sudo sysctl --system
 ```
 
+To verify the current file watcher limit, run:
+
+```bash
+sysctl fs.inotify.max_user_watches
+```
 
 ## Supported OS-es:
 - Win10, Win11 (gitbash, pwsh)
