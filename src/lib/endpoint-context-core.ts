@@ -102,6 +102,9 @@ export class EndpointContextCore {
     this.ctx.onlyMigrationRevertToTimestamp =
       initOptions.onlyMigrationRevertToTimestamp;
 
+    // @ts-expect-error
+    this.ctx.onlyMigrationRevertAllFlag = initOptions.onlyMigrationRevertAllFlag;
+
     this.ctx.config = this.ctx.configFn({});
 
     if (

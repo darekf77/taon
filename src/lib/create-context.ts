@@ -270,6 +270,7 @@ const createContextFn = <
 
         await endpointContextRef.initDatabaseConnection();
 
+        //#region draw sql graphs
         if (
           endpointContextRef.connection &&
           !UtilsOs.isRunningInCloudflareWorker() &&
@@ -298,9 +299,11 @@ const createContextFn = <
           });
           task.done();
         }
+        //#endregion
 
         // console.log('DB INITED!!!!!!!!!!!!!!!!!')
         await endpointContextRef.dbMigrations.ensureMigrationTableExists();
+        await endpointContextRef.dbAppState.ensureAppStateTableExists();
 
         // console.log(
         //   'connection subscribers',
@@ -358,31 +361,43 @@ const createContextFn = <
           // }
           //#endregion
 
-          //#region run migrations tasks
-          if (endpointContextRef.onlyMigrationRun) {
-            endpointContextRef.logMigrations &&
-              Helpers.log(
-                `[taon] Running only migrations (context=${endpointContextRef.contextName}).`,
-              );
-            await endpointContextRef.dbMigrations.runAllNotCompletedMigrations();
-          } else if (endpointContextRef.onlyMigrationRevertToTimestamp) {
-            endpointContextRef.logMigrations &&
-              Helpers.log(
-                `[taon] Reverting migrations to timestamp ${
-                  endpointContextRef.onlyMigrationRevertToTimestamp
-                } (context=${endpointContextRef.contextName}).`,
-              );
-            await endpointContextRef.dbMigrations.revertMigrationToTimestamp(
-              endpointContextRef.onlyMigrationRevertToTimestamp,
-            );
-          } else {
-            endpointContextRef.logMigrations &&
-              Helpers.log(
-                `[taon] Running all not applied migrations (context=${endpointContextRef.contextName}).`,
-              );
-            await endpointContextRef.dbMigrations.runAllNotCompletedMigrations();
+          /**
+           * production cloudfalre uses taon admin to preform migrations
+           */
+          if (!endpointContextRef.isProductionCloudflare) {
+            //#region run migrations tasks
+            if (
+              endpointContextRef.onlyMigrationRevertToTimestamp ||
+              endpointContextRef.onlyMigrationRevertAllFlag
+            ) {
+              //#region revert to simestamp or all
+              endpointContextRef.logMigrations &&
+                Helpers.log(
+                  `[taon] Reverting migrations ${
+                    !endpointContextRef.onlyMigrationRevertToTimestamp &&
+                    endpointContextRef.onlyMigrationRevertAllFlag
+                      ? '(reverting all)'
+                      : `(to timestamp ${endpointContextRef.onlyMigrationRevertToTimestamp})`
+                  } (context=${endpointContextRef.contextName}).`,
+                );
+              await endpointContextRef.dbMigrations.revertMigrationNodeJS({
+                timestamp: endpointContextRef.onlyMigrationRevertToTimestamp,
+                all:
+                  !endpointContextRef.onlyMigrationRevertToTimestamp &&
+                  endpointContextRef.onlyMigrationRevertAllFlag,
+              });
+              //#endregion
+            } else {
+              //#region apply not completed or all
+              endpointContextRef.logMigrations &&
+                Helpers.log(
+                  `[taon] Running migrations (context=${endpointContextRef.contextName}).`,
+                );
+              await endpointContextRef.dbMigrations.runAllNotCompletedMigrations();
+              //#endregion
+            }
+            //#endregion
           }
-          //#endregion
         }
 
         endpointContextRef.isOnlyGatheringSQLFromMigraitons &&

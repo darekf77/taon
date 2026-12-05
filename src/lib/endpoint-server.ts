@@ -32,6 +32,8 @@ import {
 import { TaonHelpers } from './helpers/taon-helpers';
 import { Models } from './models';
 import { Symbols } from './symbols';
+import { getHttpStatus, getStatusCode, HttpStatusEnum } from './http-status';
+import { Taon } from './index';
 //#endregion
 
 export class EndpointServer {
@@ -52,6 +54,9 @@ export class EndpointServer {
     const controllerInstance = this.ctx.getInstanceBy(
       target as any,
     ) as TaonBaseController;
+    const controllerInstanceClassName =
+      ClassHelpers.getName(controllerInstance);
+
     const t: Translation = controllerInstance.t
       ? controllerInstance.t
       : ({
@@ -194,6 +199,30 @@ export class EndpointServer {
         ...middlewareHandlers,
         async (req: ExpressRequest, res: ExpressResponse) => {
           // console.log(`[${httpMethodType.toUpperCase()}] ${expressPath} `);
+
+          // ex. expressPath '/api/ProjectActionContext/tcp/TaonBaseController/DevBuildController/updateTaonBuildStatus'
+
+          // TODO @REMOVE isRunningInCloudflareWorker => this should be for everything
+          if (UtilsOs.isRunningInCloudflareWorker()) {
+            const isSudoOrSessionEndpoint =
+              controllerInstanceClassName.startsWith('TaonSudo') ||
+              controllerInstanceClassName.startsWith('TaonSession');
+
+            if (!isSudoOrSessionEndpoint) {
+              const isAllowedToRunNotSudoCommands =
+                await this.ctx.dbAppState.isAllowedToRunNotSudoCommands();
+
+              if (!isAllowedToRunNotSudoCommands) {
+                const publicState = await this.ctx.dbAppState.getPublicState();
+                Taon.error({
+                  message: 'Maintance in progress',
+                  status: getStatusCode(HttpStatusEnum.SERVICE_UNAVAILABLE),
+                  details: JSON.stringify(publicState),
+                  code: `[endpoint-server][handle express app]`,
+                });
+              }
+            }
+          }
 
           // @ts-expect-error
           if (controllerInstance?.beforeEachRequest) {

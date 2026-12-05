@@ -1,3 +1,4 @@
+import { Table } from 'taon-typeorm/src';
 import { _ } from 'tnp-core/src';
 
 import type { ControllerConfig } from '../config/controller-config';
@@ -31,6 +32,45 @@ export namespace TaonHelpers {
       return _.first(stringOrArrayOfString);
     }
     return stringOrArrayOfString;
+  };
+
+  export const createSqliteTableSql = (table: Table): string => {
+    //#region @websqlFunc
+    const quoteIdentifier = (name: string): string =>
+      `"${name.replace(/"/g, '""')}"`;
+
+    const columns = table.columns.map(column => {
+      const parts = [quoteIdentifier(column.name)];
+
+      if (column.isGenerated && column.generationStrategy === 'increment') {
+        if (!column.isPrimary || column.type.toLowerCase() !== 'integer') {
+          throw new Error(
+            `SQLite AUTOINCREMENT requires an INTEGER PRIMARY KEY: ${column.name}`,
+          );
+        }
+
+        parts.push('INTEGER PRIMARY KEY AUTOINCREMENT');
+      } else {
+        parts.push(
+          column.length ? `${column.type}(${column.length})` : column.type,
+        );
+
+        if (column.isPrimary) parts.push('PRIMARY KEY');
+        if (!column.isNullable) parts.push('NOT NULL');
+      }
+
+      if (column.isUnique) parts.push('UNIQUE');
+
+      // Defaults in this Table are already SQL expressions.
+      if (column.default !== undefined) {
+        parts.push('DEFAULT', String(column.default));
+      }
+
+      return `  ${parts.join(' ')}`;
+    });
+
+    return `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(table.name)} (\n${columns.join(',\n')}\n);`;
+    //#endregion
   };
 
   //#region try transform params

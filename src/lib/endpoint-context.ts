@@ -28,9 +28,10 @@ import type { TaonBaseRepository } from './base-classes/base-repository';
 import { createFakeExpressApp } from './cloudflare/cloudflare-express-fake-server';
 import type { ControllerConfig } from './config/controller-config';
 import { MethodConfig } from './config/method-config';
-import { apiPrefix } from './constants';
+import { apiPrefix, TAON_LOCAL_DEV_STRING } from './constants';
 import { TaonBaseRepositoryClassName } from './constants';
-import { ContextDbMigrations } from './context-db-migrations';
+import { ContextAppStateBackend } from './context-db-app-state';
+import { ContextDbMigrationsBackend } from './context-db-migrations-backend';
 import { TaonEntityOptions } from './decorators/classes/entity-decorator';
 import { TaonSubscriberOptions } from './decorators/classes/subscriber-decorator';
 import { EndpointClient } from './endpoint-client';
@@ -87,7 +88,9 @@ export class EndpointContext {
   //#endregion
 
   //#region fields / db migrations
-  readonly dbMigrations = new ContextDbMigrations(this);
+  readonly dbMigrations = new ContextDbMigrationsBackend(this);
+
+  readonly dbAppState = new ContextAppStateBackend(this);
   //#endregion
 
   //#region fields / local instance obj symbol
@@ -176,8 +179,14 @@ export class EndpointContext {
 
   readonly onlyMigrationRevertToTimestamp?: number = undefined;
 
+  readonly onlyMigrationRevertAllFlag?: boolean = false;
+
   get isRunOrRevertOnlyMigrationAppStart(): boolean {
-    return !!(this.onlyMigrationRun || this.onlyMigrationRevertToTimestamp);
+    return !!(
+      this.onlyMigrationRun ||
+      this.onlyMigrationRevertToTimestamp ||
+      this.onlyMigrationRevertAllFlag
+    );
   }
   //#endregion
 
@@ -324,7 +333,7 @@ export class EndpointContext {
   get isProductionCloudflare(): boolean {
     const isProductionCloudfalre =
       UtilsOs.isRunningInCloudflareWorker() &&
-      !GlobalStorage.get('TAON_LOCAL_DEV');
+      !GlobalStorage.get(TAON_LOCAL_DEV_STRING);
 
     return isProductionCloudfalre;
   }

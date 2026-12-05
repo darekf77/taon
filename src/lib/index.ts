@@ -23,7 +23,7 @@ import * as orm from './orm';
 // import * as allSymbols from './symbols';
 // export * from './build-info._auto-generated_';
 export * from './constants';
-export * from './context-db-migrations';
+export * from './context-db-migrations-backend';
 export * from './create-context';
 export * from './endpoint-context-storage';
 export * from './endpoint-context';

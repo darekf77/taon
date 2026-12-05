@@ -11,19 +11,17 @@ import {
   TableColumn,
   TableIndex,
 } from 'taon-typeorm/src';
-import { CoreModels, Helpers, UtilsMigrations, _ } from 'tnp-core/src';
+import { CoreModels, Helpers, UtilsMigrations, UtilsOs, _ } from 'tnp-core/src';
 
 import { TaonBaseMigration } from './base-classes/base-migration';
 import { TAON_MIGRATION_META_TABLE_NAME } from './constants';
 import type { EndpointContext } from './endpoint-context';
 import { ClassHelpers } from './helpers/class-helpers';
-import { Models } from './models';
+import { MigrationStatus, Models, TaonMigrationSqlStatement } from './models';
+import { TaonHelpers } from './helpers/taon-helpers';
 //#endregion
 
-//#region models
-export type MigrationStatus = 'completed' | 'pending';
-
-export class ContextDbMigrations {
+export class ContextDbMigrationsBackend {
   //#region fields
 
   //#region fields / migration statuses
@@ -70,6 +68,8 @@ export class ContextDbMigrations {
         default: `'${this.MIGRATION_STATUS_COMPLETED}'`,
         isNullable: false,
       },
+      { name: 'up_sql', type: 'text', isNullable: true },
+      { name: 'down_sql', type: 'text', isNullable: true },
       // { // TODO not needed for now
       //   name: 'checksum',
       //   type: 'varchar',
@@ -82,51 +82,13 @@ export class ContextDbMigrations {
   //#endregion
 
   public get TAON_MIGRATION_META__CREATE_QUERY(): string {
-    return this.createSqliteTableSql(this.table);
-  }
-
-  private createSqliteTableSql(table: Table): string {
-    //#region @backendFunc
-    const quoteIdentifier = (name: string): string =>
-      `"${name.replace(/"/g, '""')}"`;
-
-    const columns = table.columns.map(column => {
-      const parts = [quoteIdentifier(column.name)];
-
-      if (column.isGenerated && column.generationStrategy === 'increment') {
-        if (!column.isPrimary || column.type.toLowerCase() !== 'integer') {
-          throw new Error(
-            `SQLite AUTOINCREMENT requires an INTEGER PRIMARY KEY: ${column.name}`,
-          );
-        }
-
-        parts.push('INTEGER PRIMARY KEY AUTOINCREMENT');
-      } else {
-        parts.push(
-          column.length ? `${column.type}(${column.length})` : column.type,
-        );
-
-        if (column.isPrimary) parts.push('PRIMARY KEY');
-        if (!column.isNullable) parts.push('NOT NULL');
-      }
-
-      if (column.isUnique) parts.push('UNIQUE');
-
-      // Defaults in this Table are already SQL expressions.
-      if (column.default !== undefined) {
-        parts.push('DEFAULT', String(column.default));
-      }
-
-      return `  ${parts.join(' ')}`;
-    });
-
-    return `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(table.name)} (\n${columns.join(',\n')}\n);`;
-    //#endregion
+    return TaonHelpers.createSqliteTableSql(this.table);
   }
 
   //#endregion
 
   //#region constructor
+
   constructor(private ctx: EndpointContext) {}
   //#endregion
 
@@ -143,6 +105,18 @@ export class ContextDbMigrations {
     // Check if the table already exists
     const hasTable = await queryRunner.hasTable(TAON_MIGRATION_META_TABLE_NAME);
     if (hasTable) {
+      if (UtilsOs.isRunningInCloudflareWorker()) {
+        for (const name of ['up_sql', 'down_sql']) {
+          if (
+            !(await queryRunner.hasColumn(TAON_MIGRATION_META_TABLE_NAME, name))
+          ) {
+            await queryRunner.addColumn(
+              TAON_MIGRATION_META_TABLE_NAME,
+              new TableColumn({ name, type: 'text', isNullable: true }),
+            );
+          }
+        }
+      }
       this.ctx.logMigrations &&
         console.log(`Table ${TAON_MIGRATION_META_TABLE_NAME} already exists.`);
       await queryRunner.commitTransaction();
@@ -176,8 +150,9 @@ export class ContextDbMigrations {
   }
   //#endregion
 
-  //#region methods & getters / revert migration to timestamp
+  //#region methods & getters / log select all
   private async logSelectALl(name: string, queryRunner: QueryRunner) {
+    //#region @websqlFunc
     console.log(
       name,
       (
@@ -187,14 +162,18 @@ export class ContextDbMigrations {
         )
       ).map(m => m.name),
     );
+    //#endregion
   }
 
-  async revertMigrationToTimestamp(timestamp: number) {
+  async revertMigrationNodeJS(opt?: { timestamp?: number; all?: boolean }) {
     //#region @websqlFunc
     if (this.ctx.isRemoteHost || !this.ctx.connection) {
       return;
     }
-    if (!UtilsMigrations.isValidTimestamp(timestamp)) {
+    opt = opt || {};
+    const { timestamp, all } = opt;
+
+    if (timestamp && !UtilsMigrations.isValidTimestamp(timestamp)) {
       Helpers.throwError(
         `Invalid timestamp provided for migration revert: ${timestamp}`,
       );
@@ -209,19 +188,21 @@ export class ContextDbMigrations {
     const migrationClassesInstancesToRevert: TaonBaseMigration[] =
       migrationsClassFns
         .map(classFn => {
-          const timestampFromClassName = Number(
-            UtilsMigrations.getTimestampFromClassName(
-              ClassHelpers.getName(classFn),
-            ),
-          );
+          if (!all) {
+            const timestampFromClassName = Number(
+              UtilsMigrations.getTimestampFromClassName(
+                ClassHelpers.getName(classFn),
+              ),
+            );
 
-          if (timestampFromClassName <= timestamp) {
-            // this.ctx.logMigrations &&
-            //   console.log(
-            //     `Stopping migration filter at: ${ClassHelpers.getName(classFn)} ` +
-            //       `with timestamp ${timestampFromClassName}`,
-            //   );
-            return null;
+            if (timestampFromClassName <= timestamp) {
+              // this.ctx.logMigrations &&
+              //   console.log(
+              //     `Stopping migration filter at: ${ClassHelpers.getName(classFn)} ` +
+              //       `with timestamp ${timestampFromClassName}`,
+              //   );
+              return null;
+            }
           }
 
           return this.ctx.getInstanceBy(classFn as any) as any;
@@ -244,9 +225,9 @@ export class ContextDbMigrations {
         [this.MIGRATION_STATUS_COMPLETED, this.ctx.contextName],
       );
 
-      const appliedMigrationsForContextNames = appliedMigrationsForContext.map(
-        m => m.name,
-      );
+      const appliedMigrationsForContextNames = all
+        ? []
+        : appliedMigrationsForContext.map(m => m.name);
       // console.log({ appliedMigrationsForContextNames });
 
       for (const migrationClassInstance of migrationClassesInstancesToRevert) {
@@ -260,6 +241,11 @@ export class ContextDbMigrations {
           continue;
         }
 
+        this.ctx.isOnlyGatheringSQLFromMigraitons &&
+          console.log(
+            `${CoreModels.queryExtract} -- #${'reg' + 'ion'} ${migrationName}`,
+          );
+
         this.ctx.logMigrations &&
           console.log(
             `Reverting migration: ${migrationName} , context: ${this.ctx.contextName}`,
@@ -271,6 +257,11 @@ export class ContextDbMigrations {
           `DELETE FROM ${TAON_MIGRATION_META_TABLE_NAME} WHERE name = $1`,
           [migrationName],
         );
+
+        this.ctx.isOnlyGatheringSQLFromMigraitons &&
+          console.log(
+            `${CoreModels.queryExtract} -- #${'end' + 'reg' + 'ion'} ${migrationName}`,
+          );
       }
 
       await queryRunner.commitTransaction();
@@ -401,6 +392,9 @@ export class ContextDbMigrations {
   //#endregion
 
   //#region methods & getters / run all migrations
+  /**
+   * Obviously when empty db - it will run all migrations
+   */
   async runAllNotCompletedMigrations() {
     //#region @websqlFunc
     if (this.ctx.isRemoteHost || !this.ctx.connection) {
@@ -559,5 +553,101 @@ export class ContextDbMigrations {
     }
     //#endregion
   }
+  //#endregion
+
+  //#region methods / Cloudflare SQL migrations
+
+  // private parseMigrationSql(value: string | null): TaonMigrationSqlStatement[] {
+  //   if (value === null || value === undefined)
+  //     throw new Error('Missing migration SQL');
+  //   const statements = JSON.parse(value);
+  //   if (
+  //     !Array.isArray(statements) ||
+  //     !statements.every(
+  //       s =>
+  //         s &&
+  //         typeof s.sql === 'string' &&
+  //         s.sql.trim() &&
+  //         (s.parameters === undefined ||
+  //           (Array.isArray(s.parameters) &&
+  //             s.parameters.every(
+  //               p =>
+  //                 p === null ||
+  //                 typeof p === 'string' ||
+  //                 (typeof p === 'number' && Number.isFinite(p)),
+  //             ))),
+  //     )
+  //   ) {
+  //     throw new Error('Invalid migration SQL format');
+  //   }
+  //   return statements;
+  // }
+
+  // async runCloudflareSqlMigration(
+  //   name: string,
+  //   up: TaonMigrationSqlStatement[],
+  //   down: TaonMigrationSqlStatement[],
+  // ): Promise<void> {
+  //   const upSql = JSON.stringify(up);
+  //   const downSql = JSON.stringify(down);
+  //   this.parseMigrationSql(upSql);
+  //   this.parseMigrationSql(downSql);
+  //   await this.ctx.D1.batch([
+  //     this.ctx.D1.prepare(
+  //       `INSERT INTO ${TAON_MIGRATION_META_TABLE_NAME}
+  //       (name, context, status, applied_at, up_sql, down_sql)
+  //       VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?, ?)`,
+  //     ).bind(
+  //       name,
+  //       this.ctx.contextName,
+  //       this.MIGRATION_STATUS_COMPLETED,
+  //       upSql,
+  //       downSql,
+  //     ),
+  //     ...up.map(s => this.ctx.D1.prepare(s.sql).bind(...(s.parameters ?? []))),
+  //   ]);
+  // }
+
+  // async revertCloudflareSqlMigrations(timestamp: number): Promise<void> {
+  //   if (!UtilsMigrations.isValidTimestamp(timestamp)) {
+  //     throw new Error('Invalid migration timestamp');
+  //   }
+
+  //   if (!this.ctx.connection) throw new Error('Missing database connection');
+  //   const runner = this.ctx.connection.createQueryRunner();
+  //   try {
+  //     await runner.connect();
+  //     const rows = await runner.query(
+  //       `SELECT id, name, down_sql FROM ${TAON_MIGRATION_META_TABLE_NAME}
+  //        WHERE context = $1 AND status = $2 ORDER BY id DESC`,
+  //       [this.ctx.contextName, this.MIGRATION_STATUS_COMPLETED],
+  //     );
+  //     const migrations = rows
+  //       .filter(row => {
+  //         const ts = Number(
+  //           UtilsMigrations.getTimestampFromClassName(row.name),
+  //         );
+  //         if (!UtilsMigrations.isValidTimestamp(ts))
+  //           throw new Error(`Invalid migration name: ${row.name}`);
+  //         return ts > timestamp;
+  //       })
+  //       .map(row => ({
+  //         ...row,
+  //         statements: this.parseMigrationSql(row.down_sql),
+  //       }));
+  //     for (const migration of migrations) {
+  //       await this.ctx.D1.batch([
+  //         ...migration.statements.map(s =>
+  //           this.ctx.D1.prepare(s.sql).bind(...(s.parameters ?? [])),
+  //         ),
+  //         this.ctx.D1.prepare(
+  //           `DELETE FROM ${TAON_MIGRATION_META_TABLE_NAME} WHERE id = ? AND context = ?`,
+  //         ).bind(migration.id, this.ctx.contextName),
+  //       ]);
+  //     }
+  //   } finally {
+  //     await runner.release();
+  //   }
+  // }
   //#endregion
 }
