@@ -195,6 +195,12 @@ export class EndpointServer {
         async (req: ExpressRequest, res: ExpressResponse) => {
           // console.log(`[${httpMethodType.toUpperCase()}] ${expressPath} `);
 
+          console.log({
+            expressPath,
+          });
+          // const isSudoEndpoint
+
+          // await this.ctx.dbAppState.isAllowedToRunNotSudoCommands()
           // @ts-expect-error
           if (controllerInstance?.beforeEachRequest) {
             try {

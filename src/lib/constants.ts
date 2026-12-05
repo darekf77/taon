@@ -1,4 +1,24 @@
 export const TAON_MIGRATION_META_TABLE_NAME = 'TAON_MIGRATION_META';
+export const TAON_APP_STATE_META_TABLE_NAME = 'TAON_APP_STATE_META';
+
+export const onlyMigrationRevertToTimestampString =
+  'onlyMigrationRevertToTimestamp';
+
+export const DISPLAY_MIGRATION_SQL_CODE_TYPE_STRING =
+  'DISPLAY_MIGRATION_SQL_CODE_TYPE';
+
+export const TAON_LOCAL_DEV_STRING = 'TAON_LOCAL_DEV';
+
+export const TAON_TEMP_STORAGE_STRING = 'TAON_TEMP_STORAGE';
+
+export const TAON_DEPLOYMENT_ID_STRING = 'TAON_DEPLOYMENT_ID';
+
+export const DISPLAY_RAW_SQL_COMMANDS_STRING = 'DISPLAY_RAW_SQL_COMMANDS';
+
+export const onlyMigrationRunString = 'onlyMigrationRun';
+export const onlyMigrationRevertAllFlagString = 'onlyMigrationRevertAllFlag';
+
+export const TaonCloudflareDeploymentTableName = 'TaonCloudflareDeployment';
 
 export const localFileLangHeader = 'taon-t-lang';
 
@@ -14,7 +34,7 @@ export type TaonEntityKeysToOmit =
   | 'relation'
   | 'relations'
   | 'inject'
-  | 'injectRepo'
+  | 'injectRepo';
 
 export const TaonEntityKeysToOmitArr: TaonEntityKeysToOmit[] = [
   'ctrl',

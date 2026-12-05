@@ -475,8 +475,22 @@ export namespace Models {
 
   //#region models / start params
   export interface TaonInitializeParams {
+    /**
+     * app is not starting - only something with migrations is done
+     */
     onlyMigrationRun?: boolean;
+    /**
+     * NodeJS migrations revert to times
+     * (TODO this is only for localhost - something for Taon Cloud needed)
+     */
     onlyMigrationRevertToTimestamp?: number;
+    /**
+     * Gather all revert migration code (for cloudfalre reverting)
+     */
+    onlyMigrationRevertAll?: boolean;
+    /**
+     * for now cloudfalre fetch api needs this to run
+     */
     overrideExpressApp?: Application;
     overrideHost?: string;
     overrideContextName?: string;
@@ -559,3 +573,110 @@ export interface MulterFileUploadResponse {
   mimetype: string;
 }
 //#endregion
+
+export type TaonAppState =
+  | 'running'
+  | 'draining'
+  | 'maintenance'
+  | 'awaiting-migrations'
+  | 'migration'
+  | 'raw-migration'
+  | 'migration-failed'
+  | 'awaiting-rollback'
+  | 'rollback'
+  | 'rollback-failed'
+  | 'deployment-failed';
+
+export type TaonAppStateCheckMode =
+  | 'every-request'
+  | 'interval'
+  | 'request-count';
+
+export type MigrationCodeType = 'up' | 'down';
+
+export interface TaonAppStateCheckConfig {
+  mode: TaonAppStateCheckMode;
+  intervalMs: number;
+  requestCount: number;
+}
+
+export interface TaonAppStateModel {
+  id: number;
+  state: TaonAppState;
+  version: number;
+  message: string | null;
+  operationId: string | null;
+  drainingUntil: number | null;
+  plannedMaintenanceAt: number | null;
+  estimatedResumeAt: number | null;
+  updatedAt: number;
+  checkMode: TaonAppStateCheckMode;
+  checkIntervalMs: number;
+  checkRequestCount: number;
+}
+
+export interface TaonAppStateSetOptions {
+  message?: string | null;
+  operationId?: string;
+  expectedVersion?: number;
+  drainDurationMs?: number;
+  plannedMaintenanceAt?: number | null;
+  estimatedResumeAt?: number | null;
+}
+
+export interface TaonPublicAppState {
+  state: TaonAppState;
+  available: boolean;
+  message: string | null;
+  estimatedResumeAt: number | null;
+}
+
+export const TAON_APP_STATE_MAX_CACHE_MS = 5000;
+export const TAON_APP_STATE_DEFAULT_DRAIN_MS = 10000;
+export const TAON_APP_STATE_DEFAULT_CHECK_CONFIG: TaonAppStateCheckConfig = {
+  mode: 'interval',
+  intervalMs: 5000,
+  requestCount: 100,
+};
+
+export interface RemoteMigration {
+  id: number;
+  name: string;
+  context: string;
+  applied_at: string | null;
+  status: MigrationStatus;
+}
+
+export interface MigrationRegion {
+  name: string;
+  sql: string;
+}
+
+export interface MigrationPlan {
+  sql: string;
+  pending: string[];
+  newMigrations: string[];
+  skipped: string[];
+}
+
+export interface WranglerD1Result {
+  success: boolean;
+  results?: RemoteMigration[];
+  error?: string;
+}
+
+export type MigrationStatus = 'completed' | 'pending';
+
+export interface TaonMigrationSqlStatement {
+  sql: string;
+  parameters?: (string | number | null)[];
+}
+
+export interface TaonD1PreparedStatement {
+  bind(...values: (string | number | null)[]): TaonD1PreparedStatement;
+}
+
+export interface TaonD1MigrationDatabase {
+  prepare(sql: string): TaonD1PreparedStatement;
+  batch(statements: TaonD1PreparedStatement[]): Promise<unknown>;
+}
