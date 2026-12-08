@@ -237,6 +237,8 @@ const createContextFn = <
 
         ContextsEndpointStorage.Instance.set(endpointContextRef);
         // setTimeout(async () => {
+        // console.log({ overrideOptions });
+
         //#region initialization of taon
         if (UtilsOs.isRunningInDocker()) {
           const activeContext = config?.activeContext || null;
@@ -302,23 +304,28 @@ const createContextFn = <
         //#endregion
 
         // console.log('DB INITED!!!!!!!!!!!!!!!!!')
-        await endpointContextRef.dbMigrations.ensureMigrationTableExists();
-        await endpointContextRef.dbAppState.ensureAppStateTableExists();
+        if (!endpointContextRef.isProductionCloudflare) {
+          await endpointContextRef.dbMigrations.ensureMigrationTableExists();
+          await endpointContextRef.dbAppState.ensureAppStateTableExists();
+        }
 
         // console.log(
         //   'connection subscribers',
         //   endpointContextRef?.connection?.subscribers,
         // );
-        // debugger;
         endpointContextRef.initControllers({
           overrideExpressApp: overrideOptions.overrideExpressApp,
         });
+
         await endpointContextRef.endpointServer.startServer();
+
         //#region @websqlb
         endpointContextRef.writeActiveRoutes();
+
         //#endregion
 
         await endpointContextRef.initRepositories();
+
         await endpointContextRef.initClassesLowDashInitFunction();
 
         if (endpointContextRef.databaseConfig) {
@@ -364,27 +371,30 @@ const createContextFn = <
           /**
            * production cloudfalre uses taon admin to preform migrations
            */
-          if (!endpointContextRef.isProductionCloudflare) {
+          if (endpointContextRef.isProductionCloudflare) {
+            // nothing to do - everyhting done with wrangler inside worker
+          } else {
             //#region run migrations tasks
             if (
               endpointContextRef.onlyMigrationRevertToTimestamp ||
-              endpointContextRef.onlyMigrationRevertAllFlag
+              endpointContextRef.onlyMigrationRevertAll
             ) {
               //#region revert to simestamp or all
+
               endpointContextRef.logMigrations &&
                 Helpers.log(
                   `[taon] Reverting migrations ${
                     !endpointContextRef.onlyMigrationRevertToTimestamp &&
-                    endpointContextRef.onlyMigrationRevertAllFlag
+                    endpointContextRef.onlyMigrationRevertAll
                       ? '(reverting all)'
                       : `(to timestamp ${endpointContextRef.onlyMigrationRevertToTimestamp})`
                   } (context=${endpointContextRef.contextName}).`,
                 );
-              await endpointContextRef.dbMigrations.revertMigrationNodeJS({
+              await endpointContextRef.dbMigrations.revertMigrations({
                 timestamp: endpointContextRef.onlyMigrationRevertToTimestamp,
                 all:
                   !endpointContextRef.onlyMigrationRevertToTimestamp &&
-                  endpointContextRef.onlyMigrationRevertAllFlag,
+                  endpointContextRef.onlyMigrationRevertAll,
               });
               //#endregion
             } else {

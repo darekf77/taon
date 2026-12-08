@@ -203,26 +203,47 @@ export class EndpointServer {
           // ex. expressPath '/api/ProjectActionContext/tcp/TaonBaseController/DevBuildController/updateTaonBuildStatus'
 
           // TODO @REMOVE isRunningInCloudflareWorker => this should be for everything
-          if (UtilsOs.isRunningInCloudflareWorker()) {
-            const isSudoOrSessionEndpoint =
-              controllerInstanceClassName.startsWith('TaonSudo') ||
-              controllerInstanceClassName.startsWith('TaonSession');
+          //#region prevent access whena maintance
+          const isSudoOrSessionEndpoint =
+            controllerInstanceClassName.startsWith('TaonSudo') ||
+            controllerInstanceClassName.startsWith('TaonSession') ||
+            controllerInstanceClassName === 'TaonPublicAppStateController';
 
-            if (!isSudoOrSessionEndpoint) {
-              const isAllowedToRunNotSudoCommands =
-                await this.ctx.dbAppState.isAllowedToRunNotSudoCommands();
+          if (!isSudoOrSessionEndpoint) {
+            const isAllowedToRunNotSudoCommands =
+              await this.ctx.dbAppState.isAllowedToRunNotSudoCommands();
 
-              if (!isAllowedToRunNotSudoCommands) {
-                const publicState = await this.ctx.dbAppState.getPublicState();
-                Taon.error({
-                  message: 'Maintance in progress',
-                  status: getStatusCode(HttpStatusEnum.SERVICE_UNAVAILABLE),
-                  details: JSON.stringify(publicState),
-                  code: `[endpoint-server][handle express app]`,
-                });
+            if (!isAllowedToRunNotSudoCommands) {
+              //#region send custom errro
+              const publicState = await this.ctx.dbAppState.getPublicState();
+              if (publicState) {
+                const retryAfterSeconds = publicState.estimatedResumeAt
+                  ? Math.max(
+                      1,
+                      Math.ceil(
+                        (publicState.estimatedResumeAt - Date.now()) / 1000,
+                      ),
+                    )
+                  : 5;
+                res.setHeader('Retry-After', String(retryAfterSeconds));
+
+                const { errroResult, status } = ClassHelpers.mapFnError(
+                  () => ({
+                    message: 'Maintenance in progress',
+                    status: getStatusCode(HttpStatusEnum.SERVICE_UNAVAILABLE),
+                    details: JSON.stringify(publicState),
+                    code: 'TAON_APP_UNAVAILABLE',
+                  }),
+                  res,
+                );
+
+                res.status(status).json(errroResult);
+                return;
               }
+              //#endregion
             }
           }
+          //#endregion
 
           // @ts-expect-error
           if (controllerInstance?.beforeEachRequest) {

@@ -1,4 +1,9 @@
 //#region imports
+//#region @backend
+//#region @esmRemove
+import { UtilsCloudflare } from 'tnp-core/src';
+//#endregion
+//#endregion
 import { Table } from 'taon-typeorm/src';
 
 import { TAON_APP_STATE_META_TABLE_NAME } from './constants';
@@ -13,12 +18,17 @@ import {
   TAON_APP_STATE_MAX_CACHE_MS,
   TAON_APP_STATE_DEFAULT_DRAIN_MS,
   TaonAppStateCheckMode,
-} from './models';
+  TaonAppStateOperationProgress,
+  type WranglerQueryResult,
+  TaonAppStateOperationLogEntry,
+} from './models-app-state-migrations';
 //#endregion
+
+const ENABLED_STATE_OWNER = false;
 
 export class ContextAppStateBackend {
   //#region fields / table schema
-  readonly table = new Table({
+  public static table = new Table({
     name: TAON_APP_STATE_META_TABLE_NAME,
     columns: [
       { name: 'id', type: 'integer', isPrimary: true },
@@ -37,8 +47,14 @@ export class ContextAppStateBackend {
       },
       { name: 'checkIntervalMs', type: 'integer', default: 5000 },
       { name: 'checkRequestCount', type: 'integer', default: 100 },
+      { name: 'operationProgress', type: 'text', isNullable: true },
+      { name: 'operationLog', type: 'text', isNullable: true },
     ],
   });
+
+  get table() {
+    return ContextAppStateBackend.table;
+  }
 
   private cachedState?: TaonAppStateModel;
 
@@ -54,40 +70,60 @@ export class ContextAppStateBackend {
   //#region API
 
   //#region API / taon app state meta create query
-  public get TAON_APP_STATE_META__CREATE_QUERY(): string {
+  public static get TAON_APP_STATE_META__CREATE_QUERY(): string {
     //#region @websqlFunc
     return TaonHelpers.createSqliteTableSql(this.table);
     //#endregion
   }
+
+  get TAON_APP_STATE_META__CREATE_QUERY() {
+    return ContextAppStateBackend.TAON_APP_STATE_META__CREATE_QUERY;
+  }
   //#endregion
 
   //#region API / ensure app state table exists
+  public static async ensureAppStateTableExists(
+    cwdWorker: string,
+  ): Promise<void> {
+    //#region @backendFunc
+    //#region @esmRemove
+    if (!cwdWorker?.trim()) {
+      throw new Error('Worker directory is required');
+    }
+
+    await UtilsCloudflare.executeRemoteSql(
+      this.TAON_APP_STATE_META__CREATE_QUERY,
+      cwdWorker,
+    );
+    await UtilsCloudflare.executeRemoteSql(
+      this.initialStateInsertSql(),
+      cwdWorker,
+    );
+    return;
+    //#endregion
+    throw new Error(
+      'Remote application state initialization requires the Node.js CLI',
+    );
+    //#endregion
+  }
+
   public async ensureAppStateTableExists(): Promise<void> {
     //#region @websqlFunc
-    if (this.ctx.isRemoteHost || !this.ctx.connection) {
+    const connection = this.ctx.connection;
+    if (this.ctx.isRemoteHost || !connection) {
       return;
     }
-    const runner = this.ctx.connection.createQueryRunner();
-    try {
-      await runner.connect();
-      await runner.createTable(this.table, true);
-      const existing = await runner.getTable(this.table.name);
-      if (
-        !existing ||
-        this.table.columns.some(c => !existing.findColumnByName(c.name))
-      ) {
-        throw new Error(
-          'Application state system table requires a schema upgrade',
-        );
-      }
-      await runner.query(
-        `INSERT INTO ${this.table.name} (id, state, updatedAt)
-         VALUES (1, 'running', $1) ON CONFLICT(id) DO NOTHING`,
-        [Date.now()],
-      );
-    } finally {
-      await runner.release();
-    }
+
+    await connection.query(this.TAON_APP_STATE_META__CREATE_QUERY);
+    await connection.query(ContextAppStateBackend.initialStateInsertSql());
+    //#endregion
+  }
+
+  private static initialStateInsertSql(): string {
+    //#region @websqlFunc
+    return `INSERT INTO "${this.table.name}" (id, state, updatedAt)
+      VALUES (1, 'running', ${Date.now()})
+      ON CONFLICT(id) DO NOTHING`;
     //#endregion
   }
   //#endregion
@@ -176,7 +212,7 @@ export class ContextAppStateBackend {
       throw new Error('Invalid application state check configuration');
     }
     const current = await this.getState(true);
-    if (current.operationId)
+    if (ENABLED_STATE_OWNER && current.operationId)
       throw new Error('Cannot change configuration during an owned operation');
     await this.updateVersioned(
       current,
@@ -189,6 +225,73 @@ export class ContextAppStateBackend {
   //#endregion
 
   //#region API / set state
+  public static async setState(
+    cwdWorker: string,
+    state: TaonAppState,
+    options: TaonAppStateSetOptions = {},
+  ): Promise<TaonAppStateModel> {
+    //#region @backendFunc
+    //#region @esmRemove
+    if (!cwdWorker?.trim()) {
+      throw new Error('Worker directory is required');
+    }
+
+    const execute = async (sql: string) => {
+      const results = await UtilsCloudflare.executeWranglerQuery<
+        WranglerQueryResult<Record<string, unknown>>[]
+      >(sql, cwdWorker);
+
+      if (
+        !Array.isArray(results) ||
+        !results.length ||
+        results.some(result => result.success !== true)
+      ) {
+        throw new Error('Failed to query application state in remote D1');
+      }
+      return results;
+    };
+
+    const tableName = this.table.name;
+    const [currentResult] = await execute(
+      `SELECT * FROM "${tableName}" WHERE id = 1`,
+    );
+    const current = this.decodeStateRow(currentResult.results?.[0]);
+
+    return this.applyStateTransition(
+      current,
+      state,
+      options,
+      async (assignments, values) => {
+        const parameters = [...values, Date.now(), current.version];
+        const sql = this.versionedUpdateSql(assignments, values.length).replace(
+          /\$(\d+)/g,
+          (_, index: string) => {
+            const value = parameters[Number(index) - 1];
+            if (value === null) return 'NULL';
+            if (typeof value === 'string') {
+              return `CAST(X'${Buffer.from(value, 'utf8').toString('hex')}' AS TEXT)`;
+            }
+            if (typeof value === 'number' && Number.isSafeInteger(value)) {
+              return String(value);
+            }
+            throw new Error('Invalid application state SQL parameter');
+          },
+        );
+
+        const [result] = await execute(sql);
+        if (result.results?.length !== 1) {
+          throw new Error(
+            'Application state changed concurrently or no updated row was returned',
+          );
+        }
+        return this.decodeStateRow(result.results[0]);
+      },
+    );
+    //#endregion
+    throw new Error('Remote application state updates require the Node.js CLI');
+    //#endregion
+  }
+
   public async setState(
     state: TaonAppState,
     options: TaonAppStateSetOptions = {},
@@ -198,19 +301,47 @@ export class ContextAppStateBackend {
       return;
     }
     const current = await this.getState(true);
+    return ContextAppStateBackend.applyStateTransition(
+      current,
+      state,
+      options,
+      (assignments, values) =>
+        this.updateVersioned(current, assignments, values),
+    );
+    //#endregion
+  }
+
+  private static async applyStateTransition(
+    current: TaonAppStateModel,
+    state: TaonAppState,
+    options: TaonAppStateSetOptions,
+    update: (
+      assignments: string,
+      values: unknown[],
+    ) => Promise<TaonAppStateModel>,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
     const transitions: Record<TaonAppState, TaonAppState[]> = {
-      running: ['running', 'draining'],
+      running: ['running', 'draining', 'maintenance', 'migration', 'migration'],
       draining: [
         'maintenance',
+        'awaiting-deployment',
         'awaiting-migrations',
         'migration',
         'raw-migration',
+        'rollback',
         'migration-failed',
         'running',
       ],
       maintenance: ['maintenance', 'draining', 'running'],
-      'awaiting-migrations': ['migration', 'awaiting-rollback'],
-      migration: ['maintenance', 'running', 'migration-failed'],
+      'awaiting-deployment': ['running', 'awaiting-migrations', 'draining'],
+      'awaiting-migrations': ['migration', 'awaiting-rollback', 'running'],
+      migration: [
+        'migration',
+        'running',
+        'migration-failed',
+        'awaiting-migrations',
+      ],
       'raw-migration': ['maintenance', 'running', 'migration-failed'],
       'migration-failed': ['migration', 'awaiting-rollback', 'maintenance'],
       'awaiting-rollback': ['rollback'],
@@ -224,16 +355,39 @@ export class ContextAppStateBackend {
       options.expectedVersion !== current.version
     )
       throw new Error('Application state version conflict');
-    if (current.operationId && current.operationId !== options.operationId)
+    if (
+      ENABLED_STATE_OWNER &&
+      current.operationId &&
+      current.operationId !== options.operationId
+    )
       throw new Error('Application state is owned by another operation');
-    if (state === 'draining' && !options.operationId)
+    if (ENABLED_STATE_OWNER && state === 'draining' && !options.operationId)
       throw new Error('Draining requires an operation ID');
     if (
-      ['migration', 'raw-migration', 'maintenance'].includes(state) &&
+      [
+        'awaiting-deployment',
+        'awaiting-migrations',
+        'migration',
+        'raw-migration',
+        'rollback',
+        'maintenance',
+      ].includes(state) &&
       current.state === 'draining' &&
       Date.now() < (current.drainingUntil ?? Infinity)
     )
       throw new Error('Draining period has not finished');
+    if (
+      state === 'running' &&
+      ['migration-failed', 'rollback-failed'].includes(current.state)
+    )
+      throw new Error('Cannot resume after a failed operation');
+    if (
+      ENABLED_STATE_OWNER &&
+      state === 'running' &&
+      current.operationId &&
+      (!options.operationId || options.operationId !== current.operationId)
+    )
+      throw new Error('Cannot resume while an operation owns the application');
     const duration = options.drainDurationMs ?? TAON_APP_STATE_DEFAULT_DRAIN_MS;
     if (
       !Number.isSafeInteger(duration) ||
@@ -242,17 +396,23 @@ export class ContextAppStateBackend {
       throw new Error('Invalid drain duration');
     const owned = [
       'draining',
+      'awaiting-deployment',
+      'awaiting-migrations',
       'migration',
       'raw-migration',
       'migration-failed',
+      'awaiting-rollback',
+      'rollback',
+      'rollback-failed',
     ].includes(state);
-    return this.updateVersioned(
-      current,
+    return update(
       'state = $1, message = $2, operationId = $3, drainingUntil = $4, plannedMaintenanceAt = $5, estimatedResumeAt = $6',
       [
         state,
         options.message ?? null,
-        owned ? (options.operationId ?? current.operationId) : null,
+        ENABLED_STATE_OWNER && owned
+          ? (options.operationId ?? current.operationId)
+          : null,
         state === 'draining' ? Date.now() + duration : null,
         options.plannedMaintenanceAt === undefined
           ? current.plannedMaintenanceAt
@@ -285,12 +445,33 @@ export class ContextAppStateBackend {
     if (this.ctx.isRemoteHost || !this.ctx.connection) {
       return;
     }
-    const state = await this.getState();
+    const state = await this.getState(true);
+    const progress = state.operationProgress;
+    const progressPercentage =
+      progress?.totalSteps == null
+        ? null
+        : progress.totalSteps === 0
+          ? 100
+          : Math.min(
+              100,
+              Math.max(
+                0,
+                Math.round(
+                  (progress.completedSteps / progress.totalSteps) * 100,
+                ),
+              ),
+            );
     return {
       state: state.state,
       available: this.isAvailable(state),
       message: state.message,
+      progressPercentage,
       estimatedResumeAt: state.estimatedResumeAt,
+      updatedAt: state.updatedAt,
+      publicStepName:
+        progress?.currentStepName && progress.source === 'sudo'
+          ? 'Application operation in progress'
+          : null,
     };
     //#endregion
   }
@@ -305,13 +486,196 @@ export class ContextAppStateBackend {
     const state = await this.getState(true);
     if (
       state.state !== 'draining' ||
-      state.operationId !== operationId ||
+      (ENABLED_STATE_OWNER && state.operationId !== operationId) ||
       state.drainingUntil === null
     )
-      throw new Error('Draining operation is not owned');
+      throw new Error(
+        'Application is not draining or the operation owner does not match',
+      );
     await new Promise<void>(resolve =>
       setTimeout(resolve, Math.max(0, state.drainingUntil! - Date.now())),
     );
+    //#endregion
+  }
+  //#endregion
+
+  //#region API / operation coordinator
+  public async prepareOperation(
+    progress: Omit<
+      TaonAppStateOperationProgress,
+      'startedAt' | 'updatedAt' | 'completedSteps' | 'error'
+    > &
+      Partial<
+        Pick<
+          TaonAppStateOperationProgress,
+          'startedAt' | 'updatedAt' | 'completedSteps' | 'error'
+        >
+      >,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    if (this.ctx.isRemoteHost || !this.ctx.connection) {
+      return;
+    }
+    const current = await this.getState(true);
+    if (
+      ENABLED_STATE_OWNER &&
+      current.operationId &&
+      current.operationId !== progress.operationId
+    )
+      throw new Error('Another application operation owns the application');
+    const now = Date.now();
+    const operationProgress: TaonAppStateOperationProgress = {
+      ...progress,
+      completedSteps: progress.completedSteps ?? 0,
+      startedAt: progress.startedAt ?? now,
+      updatedAt: progress.updatedAt ?? now,
+      error: progress.error ?? null,
+    };
+    return this.updateVersioned(
+      current,
+      'operationProgress = $1, operationId = $2',
+      [
+        JSON.stringify(operationProgress),
+        ENABLED_STATE_OWNER ? progress.operationId : null,
+      ],
+    );
+    //#endregion
+  }
+
+  public async acquireOperationLock(
+    operationId: string,
+    drainDurationMs = TAON_APP_STATE_DEFAULT_DRAIN_MS,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    if (ENABLED_STATE_OWNER && !operationId)
+      throw new Error('Operation ID is required');
+    const current = await this.getState(true);
+    if (
+      ENABLED_STATE_OWNER &&
+      current.operationId &&
+      current.operationId !== operationId
+    )
+      throw new Error('Another application operation owns the application');
+    return this.setState('draining', {
+      operationId,
+      drainDurationMs,
+      expectedVersion: current.version,
+    });
+    //#endregion
+  }
+
+  public async updateOperationProgress(
+    operationId: string,
+    changes: Partial<TaonAppStateOperationProgress>,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    const current = await this.getState(true);
+    if (ENABLED_STATE_OWNER && current.operationId !== operationId)
+      throw new Error('Application operation ownership conflict');
+    if (!current.operationProgress)
+      throw new Error('Missing application operation progress');
+    if (changes.completedSteps != null) {
+      const total = changes.totalSteps ?? current.operationProgress.totalSteps;
+      if (
+        !Number.isSafeInteger(changes.completedSteps) ||
+        changes.completedSteps < 0 ||
+        (total != null && changes.completedSteps > total)
+      )
+        throw new Error('Invalid operation progress');
+    }
+    const operationProgress: TaonAppStateOperationProgress = {
+      ...current.operationProgress,
+      ...changes,
+      operationId,
+      updatedAt: Date.now(),
+    };
+    return this.updateVersioned(current, 'operationProgress = $1', [
+      JSON.stringify(operationProgress),
+    ]);
+    //#endregion
+  }
+
+  public async appendOperationLog(
+    operationId: string,
+    step: string,
+    message: string,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    const current = await this.getState(true);
+    if (ENABLED_STATE_OWNER && current.operationId !== operationId)
+      throw new Error('Application operation ownership conflict');
+    const entries: TaonAppStateOperationLogEntry[] = [
+      ...current.operationLog,
+      { timestamp: Date.now(), step, message },
+    ].slice(-100);
+    return this.updateVersioned(current, 'operationLog = $1', [
+      JSON.stringify(entries),
+    ]);
+    //#endregion
+  }
+
+  public async failOperation(
+    operationId: string,
+    error: string,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    const current = await this.getState(true);
+    if (ENABLED_STATE_OWNER && current.operationId !== operationId)
+      throw new Error('Application operation ownership conflict');
+    const progress = current.operationProgress
+      ? { ...current.operationProgress, error, updatedAt: Date.now() }
+      : null;
+    const nextState: TaonAppState =
+      current.state === 'rollback' ? 'rollback-failed' : 'migration-failed';
+    return this.setState(nextState, {
+      operationId,
+      expectedVersion: current.version,
+      message: error,
+    }).then(async state => {
+      if (progress) {
+        await this.updateOperationProgress(operationId, progress);
+      }
+      return state;
+    });
+    //#endregion
+  }
+
+  public async retryOperation(operationId: string): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    const current = await this.getState(true);
+    if (ENABLED_STATE_OWNER && current.operationId !== operationId)
+      throw new Error('Application operation ownership conflict');
+    const nextState: TaonAppState =
+      current.state === 'rollback-failed' ? 'rollback' : 'migration';
+    return this.setState(nextState, {
+      operationId,
+      expectedVersion: current.version,
+      message: null,
+    });
+    //#endregion
+  }
+
+  public async completeOperation(
+    operationId: string,
+  ): Promise<TaonAppStateModel> {
+    //#region @websqlFunc
+    const current = await this.getState(true);
+    if (ENABLED_STATE_OWNER && current.operationId !== operationId)
+      throw new Error('Application operation ownership conflict');
+    if (
+      ['migration-failed', 'rollback-failed', 'maintenance'].includes(
+        current.state,
+      )
+    )
+      throw new Error(
+        'Cannot complete a failed or manual-maintenance operation',
+      );
+    return this.setState('running', {
+      operationId,
+      expectedVersion: current.version,
+      message: null,
+      estimatedResumeAt: null,
+    });
     //#endregion
   }
   //#endregion
@@ -343,8 +707,16 @@ export class ContextAppStateBackend {
     const rows = await this.query(
       `SELECT * FROM ${this.table.name} WHERE id = 1`,
     );
-    if (!rows[0]) throw new Error('Missing application state row');
-    const row = rows[0];
+    return ContextAppStateBackend.decodeStateRow(rows?.[0]);
+    //#endregion
+  }
+
+  private static decodeStateRow(
+    raw: Record<string, unknown> | undefined,
+  ): TaonAppStateModel {
+    //#region @websqlFunc
+    if (!raw) throw new Error('Missing application state row');
+    const row: Record<string, unknown> = { ...raw };
     for (const key of [
       'id',
       'version',
@@ -357,7 +729,18 @@ export class ContextAppStateBackend {
     ]) {
       if (row[key] != null) row[key] = Number(row[key]);
     }
-    return row;
+    for (const key of ['operationProgress', 'operationLog']) {
+      if (typeof row[key] === 'string') {
+        try {
+          row[key] = JSON.parse(row[key]);
+        } catch {
+          row[key] = key === 'operationLog' ? [] : null;
+        }
+      }
+    }
+    if (!Array.isArray(row.operationLog)) row.operationLog = [];
+    if (row.operationProgress == null) row.operationProgress = null;
+    return row as unknown as TaonAppStateModel;
     //#endregion
   }
   //#endregion
@@ -370,9 +753,7 @@ export class ContextAppStateBackend {
   ): Promise<TaonAppStateModel> {
     //#region @websqlFunc
     const rows = await this.query(
-      `UPDATE ${this.table.name} SET ${assignments}, version = version + 1,
-       updatedAt = $${values.length + 1}
-       WHERE id = 1 AND version = $${values.length + 2} RETURNING *`,
+      ContextAppStateBackend.versionedUpdateSql(assignments, values.length),
       [...values, Date.now(), current.version],
     );
     this.invalidateCache();
@@ -385,6 +766,17 @@ export class ContextAppStateBackend {
     //#endregion
   }
   //#endregion
+
+  private static versionedUpdateSql(
+    assignments: string,
+    valueCount: number,
+  ): string {
+    //#region @websqlFunc
+    return `UPDATE "${this.table.name}" SET ${assignments}, version = version + 1,
+       updatedAt = $${valueCount + 1}
+       WHERE id = 1 AND version = $${valueCount + 2} RETURNING *`;
+    //#endregion
+  }
 
   //#region private methods / is available
   private isAvailable(state: TaonAppStateModel): boolean {

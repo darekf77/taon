@@ -69,7 +69,7 @@ export namespace TaonHelpers {
       return `  ${parts.join(' ')}`;
     });
 
-    return `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(table.name)} (\n${columns.join(',\n')}\n);`;
+    return `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(table.name)} (${columns.join(', ')});`;
     //#endregion
   };
 

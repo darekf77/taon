@@ -28,10 +28,14 @@ import type { TaonBaseRepository } from './base-classes/base-repository';
 import { createFakeExpressApp } from './cloudflare/cloudflare-express-fake-server';
 import type { ControllerConfig } from './config/controller-config';
 import { MethodConfig } from './config/method-config';
-import { apiPrefix, TAON_LOCAL_DEV_STRING } from './constants';
+import {
+  apiPrefix,
+  TAON_LOCAL_DEV_STRING,
+  TaonCloudflareDeploymentTableName,
+} from './constants';
 import { TaonBaseRepositoryClassName } from './constants';
 import { ContextAppStateBackend } from './context-db-app-state';
-import { ContextDbMigrationsBackend } from './context-db-migrations-backend';
+import { ContextDbMigrationsAbstractBackend } from './taon-migrations/context-db-migrations-abstract-backend';
 import { TaonEntityOptions } from './decorators/classes/entity-decorator';
 import { TaonSubscriberOptions } from './decorators/classes/subscriber-decorator';
 import { EndpointClient } from './endpoint-client';
@@ -88,7 +92,7 @@ export class EndpointContext {
   //#endregion
 
   //#region fields / db migrations
-  readonly dbMigrations = new ContextDbMigrationsBackend(this);
+  readonly dbMigrations: ContextDbMigrationsAbstractBackend;
 
   readonly dbAppState = new ContextAppStateBackend(this);
   //#endregion
@@ -179,13 +183,13 @@ export class EndpointContext {
 
   readonly onlyMigrationRevertToTimestamp?: number = undefined;
 
-  readonly onlyMigrationRevertAllFlag?: boolean = false;
+  readonly onlyMigrationRevertAll?: boolean = false;
 
   get isRunOrRevertOnlyMigrationAppStart(): boolean {
     return !!(
       this.onlyMigrationRun ||
       this.onlyMigrationRevertToTimestamp ||
-      this.onlyMigrationRevertAllFlag
+      this.onlyMigrationRevertAll
     );
   }
   //#endregion
@@ -337,27 +341,51 @@ export class EndpointContext {
 
     return isProductionCloudfalre;
   }
+
+  get isLocalhostDevCloudflare(): boolean {
+    const isLocalhostDevCloudflare =
+      UtilsOs.isRunningInCloudflareWorker() &&
+      !!GlobalStorage.get(TAON_LOCAL_DEV_STRING);
+
+    return isLocalhostDevCloudflare;
+  }
   //#endregion
 
   //#region methods & getters / is deployed version
-  async isDeployedVersion(deploymentVerison: string): Promise<boolean> {
+  async isDeployedVersion(TAON_DEPLOYMENT_ID: string): Promise<boolean> {
     //#region @backendFunc
-    if (!deploymentVerison) {
+    if (!TAON_DEPLOYMENT_ID) {
       console.error(`[taon][isDeployedVersion] deploymentVersion is empty`);
       return false;
     }
+
+    const sql = `
+    SELECT 1
+    FROM "${TaonCloudflareDeploymentTableName}"
+    WHERE "deploymentVersion" = ?
+    LIMIT 1
+  `;
+
     try {
-      const result = await this.D1.prepare(
-        `SELECT 1 FROM TaonCloudfalreDeployment WHERE deploymentVersion = ? LIMIT 1`,
-      )
-        .bind(deploymentVerison)
+      const result = await this.D1.prepare(sql)
+        .bind(TAON_DEPLOYMENT_ID)
         .first();
 
       return result !== null;
     } catch (error) {
+      console.error(
+        `[taon][isDeployedVersion] TAON_DEPLOYMENT_ID=${TAON_DEPLOYMENT_ID} `,
+        {
+          message: error instanceof Error ? error.message : String(error),
+          cause: error instanceof Error ? String(error.cause ?? '') : undefined,
+          deploymentVersion: TAON_DEPLOYMENT_ID,
+          sql,
+          stack: error instanceof Error ? error.stack : undefined,
+        },
+      );
+
       return false;
     }
-
     //#endregion
     return true;
   }
@@ -920,6 +948,7 @@ export class EndpointContext {
       //#region init class static _ property
       for (const classFun of this.getClassFunByArr(classTypeName) as any[]) {
         if (_.isFunction(classFun._)) {
+          // console.log(`Running _ for ${ClassHelpers.getName(classFun)}`);
           await classFun._();
         }
       }
@@ -939,6 +968,7 @@ export class EndpointContext {
       // );
       for (const ctrl of this.getClassesInstancesArrBy(classTypeName)) {
         if (_.isFunction(ctrl._)) {
+          // console.log(`Running2 _ for ${ClassHelpers.getName(ctrl)}`);
           await ctrl._();
         }
       }
@@ -1373,11 +1403,24 @@ export class EndpointContext {
       : ({} as DataSourceOptions);
 
     // debugger;
+
     this.logFramework &&
       console.log(
         `[Context: "${this.contextName}"] dataSourceDbConfig`,
         dataSourceDbConfig,
       );
+
+    if (UtilsOs.isRunningInCloudflareWorker()) {
+      console.log('db config', {
+        synchonize: dataSourceDbConfig.synchronize,
+        dropSchema: dataSourceDbConfig.dropSchema,
+        type: dataSourceDbConfig.type,
+        // @ts-ignore
+        autoSave: dataSourceDbConfig.autoSave,
+        // @ts-ignore
+        location: dataSourceDbConfig.location,
+      });
+    }
 
     if (this.modeAllowsDatabaseCreation && this.databaseConfig) {
       this.logDb &&

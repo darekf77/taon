@@ -1,3 +1,5 @@
+//#region imports
+import { Translation } from '@taon-dev/i18n/src';
 import type { RequestHandler } from 'express';
 import type { Application } from 'express';
 import {
@@ -14,7 +16,7 @@ import type { MethodConfig } from './config/method-config';
 import type { EndpointContext } from './endpoint-context';
 import { ExpressRequest, ExpressResponse } from './express-types';
 import { TaonUploadedFile } from './helpers/express-request-to-form-data';
-import { Translation } from '@taon-dev/i18n/src';
+//#endregion
 
 // ! TODO make it as a nice way to wrap normal request
 export class TaonRestResponseWrapper extends RestResponseWrapper {}
@@ -45,6 +47,8 @@ export const TaonTempRoutesFolder = 'routes';
 
 export namespace Models {
   export const DatabasesFolder = TaonTempDatabasesFolder;
+
+  //#region framework mode
   export type FrameworkMode =
     | 'backend-frontend(tcp+udp)'
     | 'backend-frontend(cloudflare)'
@@ -52,6 +56,7 @@ export namespace Models {
     | 'backend-frontend(ipc-electron)'
     | 'backend-frontend(websql-electron)'
     | 'backend-frontend(websql)';
+  //#endregion
 
   //#region models / class types
   export enum ClassType {
@@ -523,13 +528,16 @@ export namespace Models {
   //#endregion
 }
 
+//#region taon pagination sort
 export type TaonPaginationSortDirection = 'asc' | 'desc' | '';
 
 export interface TaonPaginationSort {
   field: string;
   direction: TaonPaginationSortDirection;
 }
+//#endregion
 
+//#region taon pagination result
 export interface TaonPaginationQuery<T = string> {
   pageNumber?: number;
   pageSize?: number;
@@ -551,6 +559,7 @@ export interface TaonPaginationQuery<T = string> {
    */
   callQueryMethod?: keyof T;
 }
+//#endregion
 
 //#region multer file uplaod repsonse
 export interface MulterFileUploadResponse {
@@ -573,109 +582,3 @@ export interface MulterFileUploadResponse {
   mimetype: string;
 }
 //#endregion
-
-export type TaonAppState =
-  | 'running'
-  | 'draining'
-  | 'maintenance'
-  | 'awaiting-migrations'
-  | 'migration'
-  | 'raw-migration'
-  | 'migration-failed'
-  | 'awaiting-rollback'
-  | 'rollback'
-  | 'rollback-failed';
-
-export type TaonAppStateCheckMode =
-  | 'every-request'
-  | 'interval'
-  | 'request-count';
-
-export type MigrationCodeType = 'up' | 'down';
-
-export interface TaonAppStateCheckConfig {
-  mode: TaonAppStateCheckMode;
-  intervalMs: number;
-  requestCount: number;
-}
-
-export interface TaonAppStateModel {
-  id: number;
-  state: TaonAppState;
-  version: number;
-  message: string | null;
-  operationId: string | null;
-  drainingUntil: number | null;
-  plannedMaintenanceAt: number | null;
-  estimatedResumeAt: number | null;
-  updatedAt: number;
-  checkMode: TaonAppStateCheckMode;
-  checkIntervalMs: number;
-  checkRequestCount: number;
-}
-
-export interface TaonAppStateSetOptions {
-  message?: string | null;
-  operationId?: string;
-  expectedVersion?: number;
-  drainDurationMs?: number;
-  plannedMaintenanceAt?: number | null;
-  estimatedResumeAt?: number | null;
-}
-
-export interface TaonPublicAppState {
-  state: TaonAppState;
-  available: boolean;
-  message: string | null;
-  estimatedResumeAt: number | null;
-}
-
-export const TAON_APP_STATE_MAX_CACHE_MS = 5000;
-export const TAON_APP_STATE_DEFAULT_DRAIN_MS = 10000;
-export const TAON_APP_STATE_DEFAULT_CHECK_CONFIG: TaonAppStateCheckConfig = {
-  mode: 'interval',
-  intervalMs: 5000,
-  requestCount: 100,
-};
-
-export interface RemoteMigration {
-  id: number;
-  name: string;
-  context: string;
-  applied_at: string | null;
-  status: MigrationStatus;
-}
-
-export interface MigrationRegion {
-  name: string;
-  sql: string;
-}
-
-export interface MigrationPlan {
-  sql: string;
-  pending: string[];
-  newMigrations: string[];
-  skipped: string[];
-}
-
-export interface WranglerD1Result {
-  success: boolean;
-  results?: RemoteMigration[];
-  error?: string;
-}
-
-export type MigrationStatus = 'completed' | 'pending';
-
-export interface TaonMigrationSqlStatement {
-  sql: string;
-  parameters?: (string | number | null)[];
-}
-
-export interface TaonD1PreparedStatement {
-  bind(...values: (string | number | null)[]): TaonD1PreparedStatement;
-}
-
-export interface TaonD1MigrationDatabase {
-  prepare(sql: string): TaonD1PreparedStatement;
-  batch(statements: TaonD1PreparedStatement[]): Promise<unknown>;
-}

@@ -14,6 +14,8 @@ import { TaonInitializationDbNotInitedRetryError } from './helpers/taon-intializ
 import { Models } from './models';
 import { RealtimeCore } from './realtime/realtime-core';
 import { Symbols } from './symbols';
+import { ContextDbMigrationsAppCloudflareBackend } from './taon-migrations/context-db-migrations-app-cloudflare-backend';
+import { ContextDbMigrationsAppTaonCloudBackend } from './taon-migrations/context-db-migrations-app-taon-cloud-backend';
 //#endregion
 
 export class EndpointContextCore {
@@ -47,6 +49,7 @@ export class EndpointContextCore {
     initFromRecrusiveContextResovle?: boolean;
     onlyMigrationRun?: boolean;
     onlyMigrationRevertToTimestamp?: number;
+    onlyMigrationRevertAll?: boolean;
     overrideHost?: string;
     cloudflareEnv?: any;
   }): Promise<void> {
@@ -81,11 +84,18 @@ export class EndpointContextCore {
         !initOptions.initFromRecrusiveContextResovle &&
         this.ctx.isProductionCloudflare
       ) {
-        const versionId = initOptions.cloudflareEnv
+        const TAON_DEPLOYMENT_ID = initOptions.cloudflareEnv
           .TAON_DEPLOYMENT_ID as string;
 
+        console.log(
+          `Checking deployment TAON_DEPLOYMENT_ID=${TAON_DEPLOYMENT_ID}`,
+        );
         const deploymentInitialized =
-          await this.ctx.isDeployedVersion(versionId);
+          await this.ctx.isDeployedVersion(TAON_DEPLOYMENT_ID);
+        console.log(
+          `Deployment deploymentInitialized=${deploymentInitialized} TAON_DEPLOYMENT_ID=${TAON_DEPLOYMENT_ID}`,
+        );
+
         if (!deploymentInitialized) {
           throw new TaonInitializationDbNotInitedRetryError();
         }
@@ -95,15 +105,17 @@ export class EndpointContextCore {
 
     this.ctx.inited = true;
 
-    // @ts-expect-error
-    this.ctx.onlyMigrationRun = initOptions.onlyMigrationRun;
+    if (!initOptions.initFromRecrusiveContextResovle) {
+      // @ts-expect-error
+      this.ctx.onlyMigrationRun = !!initOptions.onlyMigrationRun;
 
-    // @ts-expect-error
-    this.ctx.onlyMigrationRevertToTimestamp =
-      initOptions.onlyMigrationRevertToTimestamp;
+      // @ts-expect-error
+      this.ctx.onlyMigrationRevertToTimestamp =
+        initOptions.onlyMigrationRevertToTimestamp;
 
-    // @ts-expect-error
-    this.ctx.onlyMigrationRevertAllFlag = initOptions.onlyMigrationRevertAllFlag;
+      // @ts-expect-error
+      this.ctx.onlyMigrationRevertAll = !!initOptions.onlyMigrationRevertAll;
+    }
 
     this.ctx.config = this.ctx.configFn({});
 
@@ -119,6 +131,12 @@ export class EndpointContextCore {
         frontendHostPortNumber: ${this.ctx.config.frontendHostPortNumber}
         host: ${this.ctx.config.host}
         hostPortNumber: ${this.ctx.config.hostPortNumber}
+        isProductionCloudflare: ${this.ctx.isProductionCloudflare}
+        isLocalhostDevCloudflare: ${this.ctx.isLocalhostDevCloudflare}
+        isLocalhostBackend: ${this.ctx.isLocalhostBackend}
+        onlyMigrationRevertAll: ${this.ctx.onlyMigrationRevertAll}
+        onlyMigrationRun: ${this.ctx.onlyMigrationRun}
+        onlyMigrationRevertToTimestamp: ${this.ctx.onlyMigrationRevertToTimestamp}
 
         `);
     }
@@ -582,6 +600,18 @@ export class EndpointContextCore {
     Object.keys(this.ctx.config).forEach(key => {
       this.ctx.originalConfig[key] = this.ctx.config[key];
     });
+
+    if (this.ctx.isProductionCloudflare) {
+      // @ts-ignore
+      this.ctx.dbMigrations = new ContextDbMigrationsAppCloudflareBackend({
+        ctx: this.ctx,
+      });
+    } else {
+      // @ts-ignore
+      this.ctx.dbMigrations = new ContextDbMigrationsAppTaonCloudBackend({
+        ctx: this.ctx,
+      });
+    }
   }
   //#endregion
 
