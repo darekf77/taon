@@ -606,13 +606,14 @@ export abstract class TaonBaseStorageController<
     @Body() formData: FormData,
     @Query() queryParams?: UPLOAD_FILE_QUERY_PARAMS,
   ): Models.Http.Response<TaonStorageObject[]> {
-    return async (req, res, { bodyFormDataFiles }) => {
+    return async (req, res, { bodyFormDataFiles, t }) => {
       //#region @backendFunc
       return await this.handleUploadFiles(
         bodyFormDataFiles,
         queryParams,
         req,
         res,
+        t,
       );
       //#endregion
     };
@@ -625,6 +626,7 @@ export abstract class TaonBaseStorageController<
     queryParams?: UPLOAD_FILE_QUERY_PARAMS,
     req?: ExpressRequest<any>,
     res?: ExpressResponse<any>,
+    t?: Translation,
   ): Promise<TaonStorageObject[]> {
     //#region @backendFunc
     const result: TaonStorageObject[] = [];
