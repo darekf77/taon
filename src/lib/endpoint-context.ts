@@ -14,7 +14,7 @@ import type { Repository } from 'taon-typeorm/src'; // @websql
 import { EventSubscriber } from 'taon-typeorm/src'; // @websql
 import { Entity as TypeormEntity } from 'taon-typeorm/src'; // @websql
 import { DataSource, DataSourceOptions } from 'taon-typeorm/src';
-import { GlobalStorage } from 'tnp-core/src';
+import { GlobalStorage, UtilsNetwork } from 'tnp-core/src';
 import { path, requireDefault } from 'tnp-core/src';
 import { CoreModels } from 'tnp-core/src';
 import { fse } from 'tnp-core/src'; // @backend
@@ -35,7 +35,6 @@ import {
 } from './constants';
 import { TaonBaseRepositoryClassName } from './constants';
 import { ContextAppStateBackend } from './context-db-app-state';
-import { ContextDbMigrationsAbstractBackend } from './taon-migrations/context-db-migrations-abstract-backend';
 import { TaonEntityOptions } from './decorators/classes/entity-decorator';
 import { TaonSubscriberOptions } from './decorators/classes/subscriber-decorator';
 import { EndpointClient } from './endpoint-client';
@@ -49,9 +48,11 @@ import {
 } from './express-types';
 import { ClassHelpers } from './helpers/class-helpers';
 import { TaonHelpers } from './helpers/taon-helpers';
+import { corsHeaders, CorsOptions } from './middlewares/cross-origin';
 import { Models } from './models';
 import { RealtimeCore } from './realtime/realtime-core';
 import { expostHeadersCross, Symbols } from './symbols';
+import { ContextDbMigrationsAbstractBackend } from './taon-migrations/context-db-migrations-abstract-backend';
 import { TaonAdmin } from './ui/taon-admin-mode-configuration/taon-admin.service'; // @browser
 
 //#endregion
@@ -342,12 +343,10 @@ export class EndpointContext {
     return isProductionCloudfalre;
   }
 
-  get isLocalhostDevCloudflare(): boolean {
-    const isLocalhostDevCloudflare =
-      UtilsOs.isRunningInCloudflareWorker() &&
-      !!GlobalStorage.get(TAON_LOCAL_DEV_STRING);
+  get isLocalhostDevMode(): boolean {
+    const isLocalhostDevMode = !!GlobalStorage.get(TAON_LOCAL_DEV_STRING);
 
-    return isLocalhostDevCloudflare;
+    return isLocalhostDevMode;
   }
   //#endregion
 
@@ -1018,6 +1017,18 @@ export class EndpointContext {
    * https://localhost (from localhost:80)   *
    */
   get uriOrigin(): string | undefined {
+    //#region @browser
+    if (this.uri && globalThis.location?.hostname) {
+      const hostname = globalThis.location.hostname;
+
+      if (UtilsNetwork.isPrivateIp(hostname)) {
+        const uri = new URL(this.uri.origin);
+        uri.hostname = hostname;
+        return uri.origin;
+      }
+    }
+    //#endregion
+
     return this.uri?.origin;
   }
   //#endregion
@@ -1859,6 +1870,34 @@ export class EndpointContext {
   }
   //#endregion
 
+  //#region cors options
+  private localIpOrigins: string[];
+
+  get corsOptions(): CorsOptions {
+    //#region @backend
+    //#region @esmRemove
+    if (_.isUndefined(this.localIpOrigins)) {
+      this.localIpOrigins = UtilsNetwork.getLocalIpOrigins().map(
+        c => `${c}:${this.frontendHostUri.port}`,
+      );
+      // console.log('this.localIpOrigins', this.localIpOrigins);
+    }
+    //#endregion
+    //#endregion
+    const localIpOrigins = this.localIpOrigins || [];
+    return {
+      frontendHost: this.config.frontendHost,
+      allowLocalhost: this.isLocalhostDevMode,
+      additionalOrigins: [
+        'capacitor://localhost',
+        'https://localhost',
+        ...localIpOrigins,
+      ],
+    };
+  }
+
+  //#endregion
+
   //#region methods & getters / init middlewares
 
   public async initCustomClientMiddlewares(): Promise<void> {
@@ -1937,121 +1976,63 @@ export class EndpointContext {
       return;
     }
 
-    let bodyParser: typeof import('body-parser');
-    let cookieParser: typeof import('cookie-parser');
-    let cors: typeof import('cors');
+    const bodyParser: typeof import('body-parser') =
+      requireDefault('body-parser');
 
-    let methodOverride: typeof import('method-override');
-    // let expressSession: typeof import('express-session');
+    const cookieParser: typeof import('cookie-parser') =
+      requireDefault('cookie-parser');
 
-    bodyParser = requireDefault('body-parser');
-    cookieParser = requireDefault('cookie-parser');
-    cors = requireDefault('cors');
-
-    methodOverride = requireDefault('method-override');
-    // expressSession = requireDefault('express-session');
+    const methodOverride: typeof import('method-override') =
+      requireDefault('method-override');
 
     const app = this.expressApp;
 
-    // if (this.middlewares) {
-    //   this.middlewares.forEach(m => {
-    //     const [fun, args] = m;
-    //     app.use(fun.apply(null, args));
-    //   });
-    // }
+    //#region cors
+    app.use((req, res, next) => {
+      const headers = corsHeaders(req, this.corsOptions);
 
-    this.expressApp.get('/helloworld', (req, res) => {
+      for (const [name, value] of Object.entries(headers)) {
+        if (name === 'Vary') {
+          res.vary(value);
+        } else {
+          res.setHeader(name, value);
+        }
+      }
+
+      // Handle browser CORS preflight.
+      if (
+        req.method === 'OPTIONS' &&
+        req.get('origin') &&
+        req.get('access-control-request-method')
+      ) {
+        res.status(204).end();
+        return;
+      }
+
+      next();
+    });
+    //#endregion
+
+    //#region hello world
+    app.get('/helloworld', (req, res) => {
       res.send(`Hello, world from context ${this.contextName}`);
     });
+    //#endregion
 
-    // app.use(fileUpload());
+    //#region body parser
     app.use(bodyParser.urlencoded({ extended: true }));
+
     app.use(
       bodyParser.json({
         verify: (req: ExpressRequest, _res, body) => {
           req.rawBody = body;
-          // if (/stripe[-_/]?webhook/i.test(req.url ?? '')) {
-          //   (req as ExpressRequest).rawBody = body;
-          // }
         },
       }),
     );
+    //#endregion
+
     app.use(methodOverride());
     app.use(cookieParser());
-
-    if (this.useSession) {
-      Helpers.info(
-        '[taon][express-server] session enabled for this context ' +
-          this.contextName,
-      );
-      // const { cookieMaxAge } = this.session;
-      const frontendHost = this.config.frontendHost;
-
-      // const sessionObj = {
-      //   frontendHost,
-      //   secret: 'mysecretsessioncookithing',
-      //   saveUninitialized: true,
-      //   cookieMaxAge,
-      //   secure: frontendHost.startsWith('https://'),
-      //   resave: false,
-      // } as Models.ISession;
-
-      app.use(
-        cors({
-          credentials: true,
-          origin: frontendHost,
-        }),
-      );
-      // app.use(expressSession(sessionObj));
-      this.logFramework &&
-        console.log(`
-
-      CORS ENABLED FOR SESSION ${frontendHost}
-
-      `);
-    } else {
-      // if(this.config?.serverLogs) {
-      this.logHttp &&
-        Helpers.info(
-          `[taon][express-server] session not enabled for this context '${this.contextName}'`,
-        );
-      // }
-      app.use(
-        cors({
-          // origin: "http://localhost:5555",
-          // methods: ["GET", "POST"],
-          // allowedHeaders: ["my-custom-header"],
-          // credentials: true
-        }),
-      );
-      this.logHttp &&
-        console.log(`
-
-      CORS ENABLED WITHOUT SESSION
-
-      `);
-    }
-
-    (() => {
-      app.use((req, res, next) => {
-        //#region good for cors session obj
-        // if (this.context.session) {
-        //   res.header('Access-Control-Allow-Origin', this.context.session.frontendHost);
-        //   res.header('Access-Control-Allow-Credentials', 'true');
-        //   res.header(
-        //     'Access-Control-Allow-Headers',
-        //     'Origin, X-Requested-With, Content-Type, Accept'
-        //   );
-        //   res.header("Access-Control-Allow-Methods", "PUT,POST,GET,HEAD,DELETE,OPTIONS,PATCH");
-        // // maybe this
-        // res.header("Access-Control-Allow-Headers", "Content-Type,Content-Length, Authorization, Accept,X-Requested-With");
-        // }
-        //#endregion
-
-        res.set('Access-Control-Expose-Headers', expostHeadersCross.join(', '));
-        next();
-      });
-    })();
 
     //#endregion
   }

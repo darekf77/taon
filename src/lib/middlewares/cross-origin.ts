@@ -1,23 +1,63 @@
-import { expostHeadersCross, Symbols } from '../symbols';
-import { Request } from '@cloudflare/workers-types';
 import { CoreModels } from 'tnp-core/src';
 
+import { expostHeadersCross } from '../symbols';
+
+type CorsRequest =
+  | {
+      // Cloudflare Workers / Fetch API
+      headers: {
+        get(name: string): string | null;
+      };
+    }
+  | {
+      // Node.js Express
+      get(name: string): string | undefined;
+    };
+
+export interface CorsOptions {
+  frontendHost?: string;
+  allowLocalhost?: boolean;
+  additionalOrigins?: string[];
+}
+
+const defaultAllowedHeaders = [
+  'Content-Type',
+  'Authorization',
+  'X-Requested-With',
+].join(', ');
+
+const allowedMethodsString = [
+  ...new Set([
+    ...CoreModels.HttpMethodArr.filter(f => f !== 'jsonp').map(c =>
+      c.toUpperCase(),
+    ),
+    'HEAD',
+    'OPTIONS',
+  ]),
+].join(', ');
+
+const exposedHeaders = expostHeadersCross.join(', ');
+
 export function corsHeaders(
-  cloudflareRequest: Request,
+  request: CorsRequest,
+  options: CorsOptions = {},
 ): Record<string, string> {
-  const origin = cloudflareRequest.headers.get('origin');
+  const getHeader = (name: string): string | undefined => {
+    if ('get' in request) {
+      return request.get(name);
+    }
 
-  // Same-origin requests often have no Origin header.
-  // No CORS headers needed.
-  if (!origin) {
-    return {};
-  }
+    return request.headers.get(name) ?? undefined;
+  };
 
-  const requestOrigin = new URL(cloudflareRequest.url).origin;
+  const origin = getHeader('origin');
 
-  // Same origin -> no CORS needed.
-  if (origin === requestOrigin) {
-    return {};
+  const responseHeaders: Record<string, string> = {
+    Vary: 'Origin',
+  };
+
+  if (!origin || origin === 'null') {
+    return responseHeaders;
   }
 
   let originUrl: URL;
@@ -25,17 +65,27 @@ export function corsHeaders(
   try {
     originUrl = new URL(origin);
   } catch {
-    return {};
+    return responseHeaders;
   }
 
-  // Allow localhost on ANY port.
   const isLocalhost =
-    originUrl.hostname === 'localhost' ||
-    originUrl.hostname === '127.0.0.1' ||
-    originUrl.hostname === '[::1]';
+    ['http:', 'https:'].includes(originUrl.protocol) &&
+    originUrl.origin === origin &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(originUrl.hostname);
 
-  if (!isLocalhost) {
-    return {};
+  const allowedOrigins = [
+    options.frontendHost,
+    ...(options.additionalOrigins ?? []),
+  ].filter((value): value is string => !!value);
+
+  const isAllowedOrigin =
+    (options.allowLocalhost === true && isLocalhost) ||
+    allowedOrigins.some(allowed => {
+      return allowed.replace(/\/+$/, '') === origin;
+    });
+
+  if (!isAllowedOrigin) {
+    return responseHeaders;
   }
 
   /**
@@ -48,46 +98,19 @@ export function corsHeaders(
    * Reflect them back instead of maintaining a list of every
    * possible Taon request header.
    */
-  const requestedHeaders = cloudflareRequest.headers.get(
-    'access-control-request-headers',
-  );
 
-  const defaultAllowedHeaders = [
-    'Content-Type',
-    'Authorization',
-    'X-Requested-With',
-  ].join(', ');
+  const requestedHeaders = getHeader('access-control-request-headers');
 
-  const exposedHeaders = expostHeadersCross.join(', ');
-
-  const allowedMethodsString = [
-    ...CoreModels.HttpMethodArr.filter(f => f !== 'jsonp').map(c =>
-      c.toUpperCase(),
-    ),
-    'OPTIONS',
-  ].join(', ');
-
-  const responseHeaders = {
+  return {
     // Exact localhost origin, including its port:
     // http://localhost:4200
     // http://localhost:4209
     // etc.
     'Access-Control-Allow-Origin': origin,
-
-    'Access-Control-Allow-Methods': allowedMethodsString,
-
-    // Reflect headers requested by the browser.
-    'Access-Control-Allow-Headers': requestedHeaders || defaultAllowedHeaders,
-
-    // These are RESPONSE headers that frontend JS is allowed to read.
-    'Access-Control-Expose-Headers': exposedHeaders,
-
     'Access-Control-Allow-Credentials': 'true',
-
-    Vary: 'Origin',
+    'Access-Control-Allow-Methods': allowedMethodsString,
+    'Access-Control-Allow-Headers': requestedHeaders || defaultAllowedHeaders,
+    'Access-Control-Expose-Headers': exposedHeaders,
+    Vary: 'Origin, Access-Control-Request-Headers',
   };
-
-  // console.log({ responseHeaders });
-
-  return responseHeaders;
 }

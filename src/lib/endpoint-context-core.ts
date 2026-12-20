@@ -132,7 +132,7 @@ export class EndpointContextCore {
         host: ${this.ctx.config.host}
         hostPortNumber: ${this.ctx.config.hostPortNumber}
         isProductionCloudflare: ${this.ctx.isProductionCloudflare}
-        isLocalhostDevCloudflare: ${this.ctx.isLocalhostDevCloudflare}
+        isLocalhostDevCloudflare: ${this.ctx.isLocalhostDevMode}
         isLocalhostBackend: ${this.ctx.isLocalhostBackend}
         onlyMigrationRevertAll: ${this.ctx.onlyMigrationRevertAll}
         onlyMigrationRun: ${this.ctx.onlyMigrationRun}
