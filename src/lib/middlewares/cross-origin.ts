@@ -84,6 +84,11 @@ export function corsHeaders(
       return allowed.replace(/\/+$/, '') === origin;
     });
 
+  // console.log('options.allowLocalhost', options.allowLocalhost);
+  // console.log('isAllowedOrigin:', isAllowedOrigin);
+  // console.log('origin:', origin);
+  // console.log('allowedOrigins:', allowedOrigins);
+
   if (!isAllowedOrigin) {
     return responseHeaders;
   }

@@ -1,7 +1,8 @@
 //#region imports
 import { Request } from '@cloudflare/workers-types';
-import { CoreModels, UtilsHttp } from 'tnp-core/src';
+import { CoreModels, GlobalStorage, UtilsHttp } from 'tnp-core/src';
 
+import { TAON_LOCAL_DEV_STRING } from '../constants';
 import {
   INIT_TIMEOUT_MS,
   TaonInitializationDbNotInitedRetryError,
@@ -65,7 +66,9 @@ export function createWorkerAdapter(
     if (cloudflareRequest.method === 'OPTIONS') {
       return new Response(null, {
         status: 204,
-        headers: corsHeaders(cloudflareRequest),
+        headers: corsHeaders(cloudflareRequest, {
+          allowLocalhost: !!GlobalStorage.get(TAON_LOCAL_DEV_STRING),
+        }),
       });
     }
 
@@ -74,8 +77,11 @@ export function createWorkerAdapter(
     let rawBody: Uint8Array | undefined;
 
     try {
-      const isBinary = (cloudflareRequest.headers.get('content-type') || '')
-        .split(';')[0].trim().toLowerCase() === 'application/octet-stream';
+      const isBinary =
+        (cloudflareRequest.headers.get('content-type') || '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase() === 'application/octet-stream';
       if (!isBinary) {
         const requestForParsing = cloudflareRequest.clone();
         const requestForRawBody = cloudflareRequest.clone();
@@ -91,7 +97,9 @@ export function createWorkerAdapter(
         {
           status: 400,
           headers: {
-            ...corsHeaders(cloudflareRequest),
+            ...corsHeaders(cloudflareRequest, {
+              allowLocalhost: !!GlobalStorage.get(TAON_LOCAL_DEV_STRING),
+            }),
             'Content-Type': 'application/json',
           },
         },
@@ -189,7 +197,11 @@ export function createWorkerAdapter(
       resolveResponseFinished();
     };
 
-    const resHeaders = new Headers(corsHeaders(cloudflareRequest));
+    const resHeaders = new Headers(
+      corsHeaders(cloudflareRequest, {
+        allowLocalhost: !!GlobalStorage.get(TAON_LOCAL_DEV_STRING),
+      }),
+    );
 
     const fakeExpressResponse: any = {
       locals: {},
