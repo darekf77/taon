@@ -76,6 +76,7 @@ export function corsHeaders(
   const allowedOrigins = [
     options.frontendHost,
     ...(options.additionalOrigins ?? []),
+    'capacitor://localhost',
   ].filter((value): value is string => !!value);
 
   const isAllowedOrigin =

@@ -163,6 +163,7 @@
     "@capacitor/status-bar": "^9.0.2",
     "@capacitor/text-zoom": "^9.0.2",
     "@capacitor/toast": "^9.0.2",
+    "@capgo/capacitor-social-login": "^9.0.3",
     "@cloudflare/vitest-pool-workers": "^0.12.4",
     "@cloudflare/workers-types": "^5.20260815.1",
     "@compodoc/compodoc": "~1.1.32",

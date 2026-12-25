@@ -195,16 +195,18 @@ export class EndpointContextCore {
       this.ctx.config.host = this.ctx.cloneOptions.overrideRemoteHost;
     }
 
-    if (
-      this.ctx.config.host &&
-      !this.ctx.config.host.startsWith('http://') &&
-      !this.ctx.config.host.startsWith('https://')
-    ) {
-      Helpers.throwError(
-        `[taon-config] Your${
-          this.ctx.host ? ' remote' : ''
-        } 'host' must start with http:// or https://`,
-      );
+    if (!UtilsOs.isRunningInCapacitorIos()) {
+      if (
+        this.ctx.config.host &&
+        !this.ctx.config.host.startsWith('http://') &&
+        !this.ctx.config.host.startsWith('https://')
+      ) {
+        Helpers.throwError(
+          `[taon-config] Your${
+            this.ctx.host ? ' remote' : ''
+          } 'host' must start with http:// or https://`,
+        );
+      }
     }
 
     if (_.isUndefined(this.ctx.config.useIpcWhenElectron)) {

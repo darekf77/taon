@@ -988,7 +988,7 @@ export class EndpointContext {
   //#endregion
 
   //#region methods & getters / uri
-  get frontendHostUri() {
+  get frontendHostUri(): URL {
     const url = this.config?.frontendHost?.startsWith('http')
       ? this.config.frontendHost
       : `${globalThis?.location?.protocol || 'http:'}//${
@@ -1024,12 +1024,12 @@ export class EndpointContext {
       if (UtilsNetwork.isPrivateIp(hostname)) {
         const uri = new URL(this.uri.origin);
         uri.hostname = hostname;
-        return uri.origin;
+        return uri.origin.replace('capacitor:', 'https:');
       }
     }
     //#endregion
 
-    return this.uri?.origin;
+    return this.uri?.origin.replace('capacitor:', 'https:');
   }
   //#endregion
 
@@ -1888,11 +1888,7 @@ export class EndpointContext {
     return {
       frontendHost: this.config.frontendHost,
       allowLocalhost: this.isLocalhostDevMode,
-      additionalOrigins: [
-        'capacitor://localhost',
-        'https://localhost',
-        ...localIpOrigins,
-      ],
+      additionalOrigins: ['https://localhost', ...localIpOrigins],
     };
   }
 
