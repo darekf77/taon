@@ -83,9 +83,13 @@ export class TaonBaseController<
   //#endregion
 
   public getThisControllerMethodFullUrl(methodName: keyof CONTOROLLER): string {
-    const origin = this.ctx.isLocalhostBackend
+    let origin = this.ctx.isLocalhostBackend
       ? this.ctx.uri.origin
       : this.ctx.frontendHostUri.origin;
+
+    if (this.ctx.isProductionCloudflare) {
+      origin = origin.replace('http://', 'https://');
+    }
 
     const classConfig = this.__config__;
     const methodConfig = classConfig.methods[methodName as any];
