@@ -1,6 +1,6 @@
 {
   "name": "taon",
-  "version": "21.0.212",
+  "version": "21.0.213",
   "scripts": {
     "mkdocs": "python3 -m mkdocs",
     "taon init": "taon init",
