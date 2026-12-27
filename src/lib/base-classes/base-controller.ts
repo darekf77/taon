@@ -75,6 +75,7 @@ export class TaonBaseController<
   //#region after all context inited hook
   /**
    * Hook that is called when taon app is initialized.
+   * (for backend and browser)
    */
   protected async afterAllCtxInited(options: {
     ctxStorage: ContextsEndpointStorage;
