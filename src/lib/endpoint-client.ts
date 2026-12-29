@@ -83,7 +83,10 @@ export class EndpointClient {
     //#region handle electron ipc request
 
     if (UtilsOs.isElectron) {
-      const ipcRenderer = (window as any).require('electron').ipcRenderer;
+      const ipcRenderer =
+        (window as any).electron?.ipcRenderer ??
+        (window as any).require?.('electron')?.ipcRenderer;
+
       target.prototype[methodConfig.methodName as any] = function (...args) {
         const received = new Promise(async (resolve, reject) => {
           const headers = {};
