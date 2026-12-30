@@ -26,7 +26,7 @@ testing and deploying modern applications and libraries.
 | [Node.js](https://nodejs.org/) | Backends deployable to any server with a single command (Taon Cloud) | 🧪 Local proof of concept |
 | [Cloudflare Workers](https://developers.cloudflare.com/workers/) | Serverless backends deployable with a single command | ✅ Ready |
 | [Electron](https://www.electronjs.org/) | Cross-platform desktop applications | ✅ Ready |
-| [Capacitor](https://capacitorjs.com/) | Cross-platform mobile applications | 🚧 Not ready yet |
+| [Capacitor](https://capacitorjs.com/) | Cross-platform mobile applications | ✅ Ready |
 | [Visual Studio Code](https://code.visualstudio.com/) / [VSCodium](https://vscodium.com/) | Editor extensions | ✅ Ready |
 
 ### Database support
