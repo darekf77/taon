@@ -2,7 +2,7 @@
 import type { Server } from 'socket.io';
 import type { DefaultEventsMap } from 'socket.io';
 import type { Socket as SocketClient } from 'socket.io-client';
-import { UtilsOs } from 'tnp-core/src';
+import { CoreModels, UtilsHttp, UtilsOs } from 'tnp-core/src';
 
 import { apiPrefix } from '../constants';
 import type { EndpointContext } from '../endpoint-context';
@@ -28,15 +28,10 @@ import { RealtimeStrategyCloudflareMock } from './realtime-strategy/realtime-str
  */
 export class RealtimeCore {
   //#region fields
-  readonly allHttpMethods = [
-    'GET',
-    'POST',
-    'PUT',
-    'DELETE',
-    'PATCH',
-    'OPTIONS',
-    'HEAD',
-  ];
+  readonly allHttpMethods: Uppercase<UtilsHttp.Method>[] =
+    UtilsHttp.HttpMethodArr.filter(c => c !== 'jsonp').map(
+      c => c.toUpperCase() as Uppercase<UtilsHttp.Method>,
+    );
   public readonly client: RealtimeClient;
   public readonly server: RealtimeServer;
   public readonly strategy: RealtimeStrategy;

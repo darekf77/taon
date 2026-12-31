@@ -1,11 +1,14 @@
 import { Request } from '@cloudflare/workers-types';
+import { UtilsHttp } from 'tnp-core/src';
 
 export async function parseBody(
   request: Pick<Request, 'method' | 'headers' | 'formData' | 'text'>,
 ) {
-  const method = request.method.toUpperCase();
-
-  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+  if (
+    UtilsHttp.HttpMethodsWithoutBodySupport.includes(
+      request.method?.toLowerCase() as UtilsHttp.Method,
+    )
+  ) {
     return undefined;
   }
 

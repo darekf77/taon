@@ -4,13 +4,14 @@ import type { ipcMain } from 'electron'; // @backend
 import type { Application } from 'express';
 import { JSON10 } from 'json10/src';
 import { encodeMapping, FetchResponseType } from 'ng2-rest/src';
-import { UtilsStdinStdoutLogger } from 'tnp-core/src';
+import { UtilsHttp, UtilsStdinStdoutLogger } from 'tnp-core/src';
 import { CoreModels } from 'tnp-core/src';
 import { UtilsOs } from 'tnp-core/src';
 import { _, Helpers } from 'tnp-core/src';
 
 import type { TaonBaseController } from './base-classes/base-controller';
 import type { TaonBaseMiddleware } from './base-classes/base-middleware';
+import { createFetchExpressAdapter } from './cloudflare/cloudflare-express-fake-server';
 import type { ControllerConfig } from './config/controller-config';
 import { MethodConfig } from './config/method-config';
 import { ParamConfig } from './config/param-config';
@@ -30,11 +31,100 @@ import {
   TaonUploadedFile,
 } from './helpers/express-request-to-form-data';
 import { TaonHelpers } from './helpers/taon-helpers';
+import { getHttpStatus, getStatusCode, HttpStatusEnum } from './http-status';
 import { Models } from './models';
 import { Symbols } from './symbols';
-import { getHttpStatus, getStatusCode, HttpStatusEnum } from './http-status';
+
 import { Taon } from './index';
 //#endregion
+
+const electronTaonContexts = new Map<
+  string,
+  {
+    origin: string;
+    handler: (request: Request) => Promise<Response>;
+  }
+>();
+let electronIpcHandlerRegistered = false;
+
+function registerElectronContext(ctx: EndpointContext): void {
+  //#region @backend
+  const contextName = ctx.contextName;
+  if (!contextName) {
+    return;
+  }
+
+  electronTaonContexts.set(contextName, {
+    origin: ctx.uriOrigin,
+    handler: createFetchExpressAdapter(ctx.expressApp),
+  });
+
+  if (electronIpcHandlerRegistered) {
+    return;
+  }
+
+  electronIpcHandlerRegistered = true;
+  const electron = require('electron');
+  electron.ipcMain.handle('taon-request', async (event: any, payload: any) => {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('[taon] Invalid Electron IPC request payload.');
+    }
+
+    const registered = electronTaonContexts.get(payload.contextName);
+    if (!registered) {
+      throw new Error(
+        `[taon] Unknown Electron Taon context "${payload.contextName}".`,
+      );
+    }
+
+    if (
+      payload.origin !== registered.origin ||
+      typeof payload.url !== 'string' ||
+      typeof payload.method !== 'string'
+    ) {
+      throw new Error('[taon] Invalid Electron Taon request.');
+    }
+
+    const requestUrl = new URL(payload.url);
+    if (requestUrl.origin !== new URL(registered.origin).origin) {
+      throw new Error('[taon] Electron request origin is not permitted.');
+    }
+
+    const headers = new Headers(payload.headers || []);
+    const body =
+      payload.body == null ? undefined : new Uint8Array(payload.body);
+
+    const request = new Request(requestUrl, {
+      method: payload.method,
+      headers,
+      body: UtilsHttp.HttpMethodsWithoutBodySupport.includes(
+        payload.method?.toLowerCase() as UtilsHttp.Method,
+      )
+        ? undefined
+        : body,
+    });
+
+    const response = await registered.handler(request);
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      headers: (() => {
+        const result: [string, string][] = [];
+        response.headers.forEach((value, name) => {
+          result.push([name, value]);
+        });
+        return result;
+      })(),
+      body:
+        response.status === 204 ||
+        response.status === 205 ||
+        response.status === 304
+          ? null
+          : await response.arrayBuffer(),
+    };
+  });
+  //#endregion
+}
 
 export class EndpointServer {
   constructor(private ctx: EndpointContext) {}
@@ -145,51 +235,12 @@ export class EndpointServer {
 
     if (UtilsOs.isElectron) {
       //#region @backend
-      const ipcKeyName = TaonHelpers.ipcKeyNameRequest(
-        target,
-        methodConfig,
-        expressPath,
-      );
-      const electron = require('electron');
-
-      (electron.ipcMain as typeof ipcMain).on(
-        ipcKeyName,
-        async (event, paramsFromBrowser) => {
-          const responseJsonData = await getResult(
-            paramsFromBrowser,
-            void 0,
-            void 0,
-            { t, expressPath },
-          );
-          const sendToIpsMainOn = TaonHelpers.ipcKeyNameResponse(
-            target,
-            methodConfig,
-            expressPath,
-          );
-          // console.log({ sendToIpsMainOn });
-          event.sender.send(sendToIpsMainOn, responseJsonData);
-        },
-      );
-      return {
-        expressPath,
-        method: methodConfig.type,
-      };
+      registerElectronContext(this.ctx);
       //#endregion
     }
 
     if (!this.ctx.isRemoteHost) {
       //#region @websql
-      //#region apply dummy websql express routers
-      if (UtilsOs.isWebSQL) {
-        if (!this.ctx.expressApp[httpMethodType.toLowerCase()]) {
-          this.ctx.expressApp[httpMethodType.toLowerCase()] = () => {};
-          // TODO add middlewares for WEBSQL and ELECTRON mode
-        }
-      }
-      //#endregion
-      //#endregion
-
-      //#region @backend
       // console.log('this.expressApp', this.expressApp);
       // this.logHttp &&
       //   console.log(`[${httpMethodType.toUpperCase()}] ${expressPath} `);
@@ -351,7 +402,7 @@ export class EndpointServer {
     res: ExpressResponse,
     resultFromCtrlExec: any,
   ) {
-    //#region @backendFunc
+    //#region @websqlFunc
     switch (responseType) {
       //#region stream
 
@@ -553,7 +604,7 @@ export class EndpointServer {
     methodConfig: Partial<MethodConfig>,
     classConfig: ControllerConfig,
   ) {
-    //#region @backendFunc
+    //#region @websqlFunc
     const args: any[] = [];
     const tLang = req.headers[localFileLangHeader];
     // console.log({ tLang });

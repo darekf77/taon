@@ -250,7 +250,10 @@ export class MockSocketIpc {
    */
   constructor(public namespaceName: string) {
     //#region @browser
-    this.ipcRenderer = (window as any).require('electron').ipcRenderer;
+    const electronApi = (window as any).electron;
+    this.ipcRenderer =
+      electronApi?.ipcRenderer ??
+      (window as any).require?.('electron')?.ipcRenderer;
     //#endregion
   }
   //#endregion

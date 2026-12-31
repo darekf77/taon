@@ -3,26 +3,24 @@ import { Translation } from '@taon-dev/i18n/src';
 import { JSON10 } from 'json10/src';
 import {
   decodeMappingForHeaderJson,
-  HttpResponse,
   Ng2RestFetchRequestConfig,
   Resource,
   RestHeaders,
   ResponseTypeFetchHeaderKey,
-  FetchResponse,
 } from 'ng2-rest/src';
-import { from, Subject } from 'rxjs';
-import { config } from 'tnp-core/src';
+import { from } from 'rxjs';
+import { config, Helpers, UtilsHttp } from 'tnp-core/src';
 import { CoreModels } from 'tnp-core/src';
 import { UtilsOs } from 'tnp-core/src';
-import { _, Helpers } from 'tnp-core/src';
+import { _ } from 'tnp-core/src';
 
 import type { TaonBaseMiddleware } from './base-classes/base-middleware';
+import { createFetchExpressAdapter } from './cloudflare/cloudflare-express-fake-server';
 import { MethodConfig } from './config/method-config';
 import { ParamConfig } from './config/param-config';
 import { localFileLangHeader } from './constants';
 import type { EndpointContext } from './endpoint-context';
 import { ClassHelpers } from './helpers/class-helpers';
-import { TaonHelpers } from './helpers/taon-helpers';
 import { Models } from './models';
 import { Symbols } from './symbols';
 //#endregion
@@ -78,228 +76,67 @@ export class EndpointClient {
     });
     //#endregion
 
-    const orgMethods = target.prototype[methodConfig.methodName as any];
-
     //#region handle electron ipc request
 
     if (UtilsOs.isElectron) {
+      const electronApi = (window as any).electron;
       const ipcRenderer =
-        (window as any).electron?.ipcRenderer ??
+        electronApi?.ipcRenderer ??
         (window as any).require?.('electron')?.ipcRenderer;
 
-      target.prototype[methodConfig.methodName as any] = function (...args) {
-        const received = new Promise(async (resolve, reject) => {
-          const headers = {};
-          const { request, response } = TaonHelpers.websqlMocks(headers);
+      Resource.registerTransport(
+        'ipc-electron',
+        async (url, init) => {
+          const request = new Request(url, init);
+          const arrayBuffer = UtilsHttp.HttpMethodsWithoutBodySupport.includes(
+            request.method?.toLowerCase() as UtilsHttp.Method,
+          )
+            ? null
+            : await request.arrayBuffer();
+          const payload = {
+            contextName: ctx.contextName,
+            origin: ctx.uriOrigin,
+            url: request.url,
+            method: request.method,
+            headers: (() => {
+              const result: [string, string][] = [];
+              request.headers.forEach((value, name) => {
+                result.push([name, value]);
+              });
+              return result;
+            })(),
+            body: arrayBuffer && arrayBuffer.byteLength ? arrayBuffer : null,
+          };
 
-          //#region @browser
-          ipcRenderer.once(
-            TaonHelpers.ipcKeyNameResponse(target, methodConfig, expressPath),
-            (event, responseData) => {
-              let res: any = responseData;
-              // console.log({ responseData });
-              try {
-                const body = res;
-                const responseStrinOrBlob: any =
-                  Helpers.isBlob(body) || _.isString(body)
-                    ? body
-                    : JSON.stringify(body);
-                res = new HttpResponse(
-                  `${ctx.uriOrigin}${
-                    '' // TODO express path
-                  }${methodConfig.path} `,
-                  methodConfig.type,
-                  {} as FetchResponse,
-                  responseStrinOrBlob,
-                  RestHeaders.from(headers),
-                  200,
-                  {
-                    // responseMapping: {
-                    //   // entity: ()=>  TODO for electron
-                    // },
-                  },
-                  false,
-                );
+          const responsePayload =
+            typeof electronApi?.taonRequest === 'function'
+              ? await electronApi.taonRequest(payload)
+              : await ipcRenderer.invoke('taon-request', payload);
 
-                resolve(res);
-              } catch (error) {
-                console.error(error);
-                reject(error);
-              }
-            },
-          );
-          ipcRenderer.send(
-            TaonHelpers.ipcKeyNameRequest(target, methodConfig, expressPath),
-            args,
-          );
-          //#endregion
-        });
-        received['observable'] = from(received);
-        return {
-          received,
-          request(axiosConfig: Ng2RestFetchRequestConfig) {
-            return received;
-          },
-        } as Models.Http.ClientAction<any>;
-      };
-      return;
-    }
-    //#endregion
+          if (responsePayload instanceof Error) {
+            throw responsePayload;
+          }
 
-    //#region handling web sql request
-    //#region @websqlOnly
-
-    //#region resolve variables
-    const MIN_TIMEOUT = 100;
-    const MIN_TIMEOUT_STEP = 10;
-
-    const globalThisVar = globalThis; // TODO not a good idea! probably should be in context
-
-    const timeout =
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_TIMEOUT] || MIN_TIMEOUT;
-
-    let updateFun: Subject<number> =
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN];
-    if (!globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN]) {
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN] = new Subject();
-    }
-    updateFun = globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN];
-
-    let startFun: Subject<void> =
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_START];
-    if (!globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_START]) {
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_START] = new Subject();
-    }
-    startFun = globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_START];
-
-    let doneFun: Subject<void> =
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_DONE];
-    if (!globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_DONE]) {
-      globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_DONE] = new Subject();
-    }
-    doneFun = globalThisVar[Symbols.old.WEBSQL_REST_PROGRESS_FUN_DONE];
-
-    let periodsToUpdate = 0;
-    if (timeout >= MIN_TIMEOUT) {
-      periodsToUpdate = Math.floor(timeout / MIN_TIMEOUT_STEP);
-    }
-    //#endregion
-
-    //#region web sql periods to wait
-    const periods = async () => {
-      startFun.next();
-      for (let n = 1; n <= periodsToUpdate; n++) {
-        // if (n === 0) {
-        // updateFun.next(0)
-        // } else {
-        let upValue = Math.round(((MIN_TIMEOUT_STEP * n) / timeout) * 100);
-        if (upValue > 100) {
-          upValue = 100;
-        }
-        // console.log(`ping upValue: ${ upValue } `)
-        updateFun.next(upValue);
-        // }
-        await new Promise((resolve, reject) => {
-          setTimeout(() => {
-            resolve(void 0);
-          }, MIN_TIMEOUT_STEP);
-        });
-        // console.log('pong')
-      }
-      doneFun.next();
-    };
-    //#endregion
-
-    target.prototype[methodConfig.methodName as any] = function (...args) {
-      // if (!target.prototype[methodConfig.methodName][subjectHandler]) {
-      //   target.prototype[methodConfig.methodName][subjectHandler] = new Subject();
-      // }
-      const received = new Promise(async (resolve, reject) => {
-        const headers = {};
-        const { request, response } = TaonHelpers.websqlMocks(headers);
-
-        let res: any;
-        try {
-          res = await Helpers.runSyncOrAsync({
-            functionFn: orgMethods,
-            context: this,
-            arrayOfParams: args,
+          return new Response(responsePayload.body ?? null, {
+            status: responsePayload.status,
+            statusText: responsePayload.statusText,
+            headers: responsePayload.headers,
           });
-          // console.log({ res1: res })
-          if (typeof res === 'function') {
-            res = await Helpers.runSyncOrAsync({
-              functionFn: res,
-              context: this,
-              arrayOfParams: [request, response],
-            });
-          }
-          // console.log({ res2: res })
-          if (typeof res === 'function') {
-            res = await Helpers.runSyncOrAsync({
-              functionFn: res,
-              context: this,
-              arrayOfParams: [request, response],
-            });
-          }
-          // console.log({ res3: res })
-
-          if (typeof res === 'object' && res?.received) {
-            res = await res.received;
-          }
-
-          const body = res;
-          const stringOrBlobData: any =
-            Helpers.isBlob(body) || _.isString(body)
-              ? body
-              : JSON.stringify(body);
-
-          // TODO SHOULD BE IMPLEMENTED IN NG2-REST
-          res = new HttpResponse(
-            `${ctx.uriOrigin}${
-              '' // TODO express path
-            }${methodConfig.path} `,
-            methodConfig.type,
-            {} as FetchResponse,
-            stringOrBlobData,
-            RestHeaders.from(headers),
-            200,
-            {},
-            false,
-          );
-
-          // TODO blob should be blob not json
-          // console.log('NEXT', res);
-          // target.prototype[methodConfig.methodName][subjectHandler].next(res);
-
-          await periods();
-          resolve(res);
-        } catch (error) {
-          await periods();
-          console.error(error);
-          // error = new Ng2RestModels.HttpResponseError('Error during websql request',
-          //   JSON.stringify(error));
-          // target.prototype[methodConfig.methodName][subjectHandler].error(error);
-          reject(error);
-        }
-      });
-      received['observable'] = from(received);
-      // debugger
-      if (UtilsOs.isWebSQL) {
-        return {
-          received,
-          request(axiosConfig: Ng2RestFetchRequestConfig) {
-            // console.log('request', axiosConfgi);
-            return received;
-          },
-        } as Models.Http.ClientAction<any>;
-      }
-    };
-    if (UtilsOs.isWebSQL) {
-      // @ts-ignore
-      return undefined as any as Models.Http.ClientAction<any>;
+        },
+        ctx.uriOrigin,
+      );
     }
     //#endregion
-    //#endregion
+
+    if (UtilsOs.isWebSQL) {
+      // Helpers.info('registering websql express adapter')
+      const handler = createFetchExpressAdapter(ctx.expressApp);
+      Resource.registerTransport(
+        'js-mock',
+        async (url, init) => handler(new Request(url, init)),
+        ctx.uriOrigin,
+      );
+    }
 
     return this.normalHttpRequest(
       target,
@@ -338,6 +175,13 @@ export class EndpointClient {
 
       let rest: ReturnType<typeof Resource.create>;
       const requestHeaders = RestHeaders.from({});
+      const strategy = ctx.isRemoteHost
+        ? 'http'
+        : UtilsOs.isWebSQL
+          ? 'js-mock'
+          : UtilsOs.isElectron
+            ? 'ipc-electron'
+            : 'http';
 
       if (this.t) {
         requestHeaders.set(localFileLangHeader, this.t.localFileLang);
@@ -350,6 +194,7 @@ export class EndpointClient {
       ) {
         //#region assign only override content type
         rest = Resource.create(ctx.uriOrigin, expressPath, {
+          strategy,
           responseMapping: {
             entity: Symbols.old.MAPPING_CONFIG_HEADER,
             circular: Symbols.old.CIRCURAL_OBJECTS_MAP_BODY_PARAM,
@@ -366,6 +211,7 @@ export class EndpointClient {
       ) {
         //#region assign both
         rest = Resource.create(ctx.uriOrigin, expressPath, {
+          strategy,
           responseMapping: {
             entity: Symbols.old.MAPPING_CONFIG_HEADER,
             circular: Symbols.old.CIRCURAL_OBJECTS_MAP_BODY_PARAM,
@@ -383,6 +229,7 @@ export class EndpointClient {
       ) {
         //#region assign response type only
         rest = Resource.create(ctx.uriOrigin, expressPath, {
+          strategy,
           responseMapping: {
             entity: Symbols.old.MAPPING_CONFIG_HEADER,
             circular: Symbols.old.CIRCURAL_OBJECTS_MAP_BODY_PARAM,
@@ -398,6 +245,7 @@ export class EndpointClient {
           ctx.uriOrigin,
           expressPath,
           {
+            strategy,
             responseMapping: {
               entity: Symbols.old.MAPPING_CONFIG_HEADER,
               circular: Symbols.old.CIRCURAL_OBJECTS_MAP_BODY_PARAM,

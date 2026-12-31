@@ -273,6 +273,9 @@ export class EndpointContext {
     if (UtilsOs.isRunningInCloudflareWorker()) {
       this.expressApp = createFakeExpressApp();
     }
+    if (UtilsOs.isWebSQL || UtilsOs.isElectron) {
+      this.expressApp = createFakeExpressApp();
+    }
   }
   //#endregion
 
@@ -1892,12 +1895,12 @@ export class EndpointContext {
         ...(this.isLocalhostDevMode
           ? [
               `https://localhost:${this.port}`,
-'https://localhost',
-...localIpOrigins,
+              'https://localhost',
+              ...localIpOrigins,
             ]
           : []),
         ,
-],
+      ],
     };
   }
 
