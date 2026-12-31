@@ -1888,7 +1888,16 @@ export class EndpointContext {
     return {
       frontendHost: this.config.frontendHost,
       allowLocalhost: this.isLocalhostDevMode,
-      additionalOrigins: ['https://localhost', ...localIpOrigins],
+      additionalOrigins: [
+        ...(this.isLocalhostDevMode
+          ? [
+              `https://localhost:${this.port}`,
+'https://localhost',
+...localIpOrigins,
+            ]
+          : []),
+        ,
+],
     };
   }
 
