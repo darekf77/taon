@@ -25,7 +25,6 @@ import { _, Helpers } from 'tnp-core/src';
 import type { TaonBaseController } from './base-classes/base-controller';
 import type { TaonBaseMiddleware } from './base-classes/base-middleware';
 import type { TaonBaseRepository } from './base-classes/base-repository';
-import { createFakeExpressApp } from './cloudflare/cloudflare-express-fake-server';
 import type { ControllerConfig } from './config/controller-config';
 import { MethodConfig } from './config/method-config';
 import {
@@ -41,6 +40,8 @@ import { EndpointClient } from './endpoint-client';
 import { EndpointContextCore } from './endpoint-context-core';
 import type { ContextsEndpointStorage } from './endpoint-context-storage';
 import { EndpointServer } from './endpoint-server';
+import { createFakeExpressApp } from './express-fetch-adapter';
+import { corsHeaders, CorsOptions } from './express-fetch-adapter';
 import {
   ExpressNextFunction,
   ExpressRequest,
@@ -48,7 +49,6 @@ import {
 } from './express-types';
 import { ClassHelpers } from './helpers/class-helpers';
 import { TaonHelpers } from './helpers/taon-helpers';
-import { corsHeaders, CorsOptions } from './middlewares/cross-origin';
 import { Models } from './models';
 import { RealtimeCore } from './realtime/realtime-core';
 import { expostHeadersCross, Symbols } from './symbols';

@@ -98,7 +98,7 @@ export * from './context-db-app-state';
 export * from './ui';
 export * from './formly/formly-group-wrapper.component'; // @browser
 export * from './formly/formly-repeat.component'; // @browser
-export * from './cloudflare';
+export * from './express-fetch-adapter';
 export * from './http-status';
 export type {
   TaonClientMiddlewareInterceptOptions,

@@ -15,11 +15,11 @@ import { UtilsOs } from 'tnp-core/src';
 import { _ } from 'tnp-core/src';
 
 import type { TaonBaseMiddleware } from './base-classes/base-middleware';
-import { createFetchExpressAdapter } from './cloudflare/cloudflare-express-fake-server';
 import { MethodConfig } from './config/method-config';
 import { ParamConfig } from './config/param-config';
 import { localFileLangHeader } from './constants';
 import type { EndpointContext } from './endpoint-context';
+import { createFetchExpressAdapter } from './express-fetch-adapter';
 import { ClassHelpers } from './helpers/class-helpers';
 import { Models } from './models';
 import { Symbols } from './symbols';

@@ -11,13 +11,13 @@ import { _, Helpers } from 'tnp-core/src';
 
 import type { TaonBaseController } from './base-classes/base-controller';
 import type { TaonBaseMiddleware } from './base-classes/base-middleware';
-import { createFetchExpressAdapter } from './cloudflare/cloudflare-express-fake-server';
 import type { ControllerConfig } from './config/controller-config';
 import { MethodConfig } from './config/method-config';
 import { ParamConfig } from './config/param-config';
 import { localFileLangHeader } from './constants';
 import type { EndpointContext } from './endpoint-context';
 import { EntityProcess } from './entity-process';
+import { createFetchExpressAdapter } from './express-fetch-adapter';
 import {
   ExpressNextFunction,
   ExpressRequest,
