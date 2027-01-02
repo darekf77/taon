@@ -1,6 +1,6 @@
 //#region imports
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises'; // @esmRemove
+import { Readable } from 'node:stream'; // @backend
+import { pipeline } from 'node:stream/promises'; // @backend @esmRemove
 
 import { R2Bucket } from '@cloudflare/workers-types';
 import type { Dirent } from 'fs-extra';
@@ -23,9 +23,20 @@ import {
   TaonStorageUploadOptions,
 } from './base-storage-models';
 import { TaonStorageMultipartBackend } from './base-storage-multipart-backend';
+import { BrowserStorageBackend } from './browser-storage-backend';
 //#endregion
 
 export class TaonBaseStorageBackend {
+  private browserObjects: BrowserStorageBackend | undefined;
+
+  private get browserStorage(): BrowserStorageBackend {
+    const controller = ClassHelpers.getName(this.ctrl);
+    return (this.browserObjects ??= new BrowserStorageBackend(
+      `taon:${this.ctx.appId || new URL(document.baseURI).pathname}:${this.ctx.contextName}:${controller}`,
+      controller,
+    ));
+  }
+
   readonly multipart = new TaonStorageMultipartBackend(
     this,
     () => this.ctx.dbLocation.bucketFileDbLocationBase,
@@ -37,6 +48,12 @@ export class TaonBaseStorageBackend {
   }
 
   constructor(private ctrl: TaonBaseStorageController) {}
+
+  /** @internal */
+  async dispose(): Promise<void> {
+    if (this.browserObjects) await this.browserObjects.dispose();
+    this.browserObjects = undefined;
+  }
 
   //#region methods / path helpers
 
@@ -129,6 +146,12 @@ export class TaonBaseStorageBackend {
     data: TaonStorageUploadData,
     options: TaonStorageUploadOptions = {},
   ): Promise<void> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL) {
+      await this.browserStorage.upload(this.normalizeKey(key), data, options);
+      return;
+    }
+    //#endregion
     //#region @backendFunc
 
     key = this.normalizeKey(key);
@@ -224,6 +247,10 @@ export class TaonBaseStorageBackend {
   //#region methods / storage exists
 
   async storageExists(key: string): Promise<boolean> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL)
+      return !!(await this.browserStorage.get(this.normalizeKey(key)));
+    //#endregion
     //#region @backendFunc
     key = this.normalizeKey(key);
 
@@ -260,6 +287,22 @@ export class TaonBaseStorageBackend {
       }
     | undefined
   > {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL) {
+      const object = await this.browserStorage.get(this.normalizeKey(key));
+      if (!object) return undefined;
+      const blob = range
+        ? object.blob.slice(range.start, range.end + 1)
+        : object.blob;
+      return {
+        body: blob.stream(),
+        size: object.blob.size,
+        contentLength: blob.size,
+        contentType: object.metadata.contentType,
+        fileName: object.metadata.fileName,
+      };
+    }
+    //#endregion
     //#region @backendFunc
     key = this.normalizeKey(key);
     if (UtilsOs.isRunningInCloudflareWorker()) {
@@ -419,6 +462,10 @@ export class TaonBaseStorageBackend {
 
   //#region methods / storage delete
   async storageDelete(key: string): Promise<boolean> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL)
+      return this.browserStorage.delete(this.normalizeKey(key));
+    //#endregion
     //#region @backendFunc
     key = this.normalizeKey(key);
 
@@ -449,6 +496,14 @@ export class TaonBaseStorageBackend {
       contentType?: string;
     },
   ): Promise<void> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL) {
+      if (!file.bytes)
+        throw new Error('[taon storage] Browser upload bytes are missing.');
+      await this.storageUpload(key, file.bytes, options);
+      return;
+    }
+    //#endregion
     //#region @backendFunc
 
     if (UtilsOs.isRunningInCloudflareWorker()) {
@@ -521,6 +576,10 @@ export class TaonBaseStorageBackend {
   async storageGetMetadata(
     key: string,
   ): Promise<TaonStorageObject | undefined> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL)
+      return (await this.browserStorage.get(this.normalizeKey(key)))?.metadata;
+    //#endregion
     //#region @backendFunc
     key = this.normalizeKey(key);
 
@@ -584,6 +643,31 @@ export class TaonBaseStorageBackend {
     destinationKey: string,
     options: TaonStorageCopyOptions = {},
   ): Promise<TaonStorageObject> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL) {
+      sourceKey = this.normalizeKey(sourceKey);
+      destinationKey = this.normalizeKey(destinationKey);
+      const source = await this.browserStorage.get(sourceKey);
+      if (!source)
+        Taon.error({
+          message: `Storage object not found: ${sourceKey}`,
+          status: 404,
+        });
+      if (sourceKey === destinationKey)
+        Taon.error({
+          message: 'Source and destination are the same.',
+          status: 400,
+        });
+      if (!options.overwrite && (await this.browserStorage.get(destinationKey)))
+        Taon.error({ message: 'Destination already exists.', status: 409 });
+      await this.browserStorage.upload(
+        destinationKey,
+        source.blob,
+        source.metadata,
+      );
+      return (await this.browserStorage.get(destinationKey)).metadata;
+    }
+    //#endregion
     //#region @backendFunc
 
     sourceKey = this.normalizeKey(sourceKey);
@@ -664,6 +748,21 @@ export class TaonBaseStorageBackend {
     destinationKey: string,
     options: TaonStorageMoveOptions = {},
   ): Promise<TaonStorageObject> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL) {
+      sourceKey = this.normalizeKey(sourceKey);
+      destinationKey = this.normalizeKey(destinationKey);
+      if (sourceKey === destinationKey) {
+        const source = await this.storageGetMetadata(sourceKey);
+        if (!source)
+          Taon.error({ message: 'Storage object not found.', status: 404 });
+        return source;
+      }
+      const result = await this.storageCopy(sourceKey, destinationKey, options);
+      await this.browserStorage.delete(sourceKey);
+      return result;
+    }
+    //#endregion
     //#region @backendFunc
 
     sourceKey = this.normalizeKey(sourceKey);
@@ -767,6 +866,10 @@ export class TaonBaseStorageBackend {
   async storageList(
     options: TaonStorageListOptions = {},
   ): Promise<TaonStorageObject[]> {
+    //#region @websqlOnly
+    if (UtilsOs.isWebSQL)
+      return this.browserStorage.list(options.prefix, options.limit);
+    //#endregion
     if (UtilsOs.isRunningInCloudflareWorker()) {
       return this.listCloudflare(options);
     }

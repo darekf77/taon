@@ -253,6 +253,18 @@ export namespace Models {
   > {
     appId?: string;
 
+    /**
+     * Browser-local HTTP through the application Service Worker (default true).
+     * Set false to retain the legacy ng2-rest-only local transport.
+     */
+    localHttp?: boolean;
+
+    /**
+     * Trusted public application base, including deployment pathname.
+     * Required for packaged Electron and when generating URLs in main.
+     */
+    localHttpPublicBase?: string;
+
     contextName: string;
     /**
      * if defined and different from contextName

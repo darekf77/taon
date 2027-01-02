@@ -24,6 +24,7 @@ import { Body, Path, Query } from '../decorators/http/http-params-decorators';
 import type { EndpointContext } from '../endpoint-context';
 import type { ContextsEndpointStorage } from '../endpoint-context-storage';
 import type { Models } from '../models';
+import { localHttpPublicBase, toLocalApiUrl } from '../local-http-url';
 
 import { TaonBaseFileUploadMiddleware } from './base-file-upload.middleware';
 import { TaonBaseInjector } from './base-injector';
@@ -95,6 +96,18 @@ export class TaonBaseController<
     const methodConfig = classConfig.methods[methodName as any];
     const expressPath = this.ctx.getExpressPath(classConfig, methodConfig);
 
+    if (
+      !this.ctx.isRemoteHost &&
+      this.ctx.config.localHttp !== false &&
+      (UtilsOs.isWebSQL || UtilsOs.isElectron)
+    ) {
+      return toLocalApiUrl(
+        localHttpPublicBase(this.ctx),
+        this.ctx.contextNameForCommunication,
+        this.ctx.host,
+        expressPath,
+      );
+    }
     return `${origin}${expressPath}`;
   }
 

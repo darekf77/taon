@@ -66,7 +66,7 @@ export abstract class TaonBaseStorageController<
     @Body('options') options: TaonMultipartUploadOptions,
     @Query('queryParams') queryParams?: UPLOAD_FILE_QUERY_PARAMS,
   ): Models.Http.Response<TaonMultipartUploadSession> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       const owner = this.multipartOwner(req);
       if (
@@ -110,7 +110,7 @@ export abstract class TaonBaseStorageController<
     @Query('partNumber') partNumber: number | string,
     @Query('sha256') sha256: string,
   ): Models.Http.Response<TaonMultipartUploadPart> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       const owner = this.multipartOwner(req);
       const session =
@@ -154,11 +154,13 @@ export abstract class TaonBaseStorageController<
         });
       }
       let body: ReadableStream<Uint8Array>;
-      if (UtilsOs.isRunningInCloudflareWorker()) {
+      if (req.raw?.body) {
         body = req.raw?.body;
       } else {
+        //#region @backend
         //#region @esmRemove
         body = Readable.toWeb(req) as ReadableStream<Uint8Array>;
+        //#endregion
         //#endregion
       }
       if (!body) {
@@ -187,7 +189,7 @@ export abstract class TaonBaseStorageController<
   public completeMultipartUpload(
     @Query('uploadId') uploadId: string,
   ): Models.Http.Response<TaonStorageObject[]> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       const owner = this.multipartOwner(req);
       const session =
@@ -226,7 +228,7 @@ export abstract class TaonBaseStorageController<
   public abortMultipartUpload(
     @Query('uploadId') uploadId: string,
   ): Models.Http.Response<boolean> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       const owner = this.multipartOwner(req);
       const session =
@@ -253,14 +255,14 @@ export abstract class TaonBaseStorageController<
    * Chunk sizes must be strictly smaller. R2 non-final parts require >=5 MiB.
    */
   protected get multipartMaxRequestBytes(): number {
-    //#region @backendFunc
+    //#region @websqlFunc
     return 100_000_000;
     //#endregion
   }
 
   //#region methods / multipart owner
   protected multipartOwner(req: ExpressRequest): string {
-    //#region @backendFunc
+    //#region @websqlFunc
 
     if (
       (typeof req.userId !== 'string' && typeof req.userId !== 'number') ||
@@ -291,7 +293,7 @@ export abstract class TaonBaseStorageController<
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
-    //#region @backendFunc
+    //#region @websqlFunc
     if (
       !(await this.authorizeMultipartUpload({
         operation,
@@ -507,7 +509,7 @@ export abstract class TaonBaseStorageController<
         );
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="${fileName}"`,
+          `attachment; filename="${fileName.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
         );
       }
 
@@ -529,7 +531,7 @@ export abstract class TaonBaseStorageController<
 
   @DELETE()
   public delete(@Query('key') key: string): Models.Http.Response<boolean> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       if (!key) {
         Taon.error({
@@ -549,7 +551,7 @@ export abstract class TaonBaseStorageController<
 
   @GET()
   public exists(@Query('key') key: string): Models.Http.Response<boolean> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       if (!key) {
         Taon.error({
@@ -607,7 +609,7 @@ export abstract class TaonBaseStorageController<
     @Query() queryParams?: UPLOAD_FILE_QUERY_PARAMS,
   ): Models.Http.Response<TaonStorageObject[]> {
     return async (req, res, { bodyFormDataFiles, t }) => {
-      //#region @backendFunc
+      //#region @websqlFunc
       return await this.handleUploadFiles(
         bodyFormDataFiles,
         queryParams,
@@ -761,7 +763,7 @@ export abstract class TaonBaseStorageController<
   //#region API / get public url
   @GET()
   public getPublicUrl(@Query('key') key: string): Models.Http.Response<string> {
-    //#region @backendFunc
+    //#region @websqlFunc
     return async (req, res) => {
       if (!key) {
         Taon.error({

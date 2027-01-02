@@ -69,6 +69,8 @@ export * from './helpers/class-helpers';
 export * from './helpers/clone-obj';
 export * from './helpers/taon-helpers';
 export * from './express-types';
+export * from './electron-local-http';
+export { configureElectronLocalHttpPublicBase } from './local-http-url';
 export {
   TaonUploadedFile,
   TaonParsedFormData,

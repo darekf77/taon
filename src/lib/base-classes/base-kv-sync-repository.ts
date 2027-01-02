@@ -1,10 +1,12 @@
 //#region imports
 import { walk } from 'lodash-walk-object/src';
-import { _ } from 'tnp-core/src';
+import { _, UtilsOs } from 'tnp-core/src';
 
 import { TaonRepository } from '../decorators/classes/repository-decorator';
+import { ClassHelpers } from '../helpers/class-helpers';
 
 import { TaonBaseCustomRepository } from './base-custom-repository';
+import { browserKvNamespace, LocalStorageKv } from './browser-kv-storage';
 //#endregion
 
 @TaonRepository({ className: 'TaonBaseKvSyncRepository' })
@@ -24,6 +26,16 @@ export abstract class TaonBaseKvSyncRepository<
    * Expiration timestamp indexed by normalized KV key.
    */
   private readonly expirations = new Map<string, number>();
+
+  private get browserStorage(): LocalStorageKv {
+    return new LocalStorageKv(
+      browserKvNamespace(
+        this.ctx.appId || new URL(document.baseURI).pathname,
+        this.ctx.contextName,
+        ClassHelpers.getName(this),
+      ),
+    );
+  }
 
   //#endregion
 
@@ -62,7 +74,17 @@ export abstract class TaonBaseKvSyncRepository<
    * Arrays are treated as values and replaced entirely.
    */
   merge<K extends keyof KV>(key: K, currentValue: KV[K]): void {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      this.browserStorage.run({
+        type: 'merge',
+        key: String(key),
+        value: currentValue,
+        preserveExpiry: false,
+      });
+      return;
+    }
 
     const existingValue = this.get(key);
 
@@ -101,7 +123,12 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   set<K extends keyof KV>(key: K, value: KV[K]): void {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      this.browserStorage.run({ type: 'set', key: String(key), value });
+      return;
+    }
 
     const normalizedKey = this.normalizeKey(key);
 
@@ -114,7 +141,13 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   get<K extends keyof KV>(key: K): KV[K] | undefined {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      return this.browserStorage.run({ type: 'get', key: String(key) }) as
+        | KV[K]
+        | undefined;
+    }
 
     if (this.cleanupIfExpired(key)) {
       return undefined;
@@ -126,7 +159,12 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   delete<K extends keyof KV>(key: K): void {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      this.browserStorage.run({ type: 'delete', key: String(key) });
+      return;
+    }
 
     const normalizedKey = this.normalizeKey(key);
 
@@ -137,7 +175,13 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   has<K extends keyof KV>(key: K): boolean {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      return (
+        this.browserStorage.run({ type: 'has', key: String(key) }) === true
+      );
+    }
 
     if (this.cleanupIfExpired(key)) {
       return false;
@@ -149,7 +193,12 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   expire<K extends keyof KV>(key: K, ttlSeconds: number): void {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      this.browserStorage.run({ type: 'expire', key: String(key), ttlSeconds });
+      return;
+    }
 
     const normalizedKey = this.normalizeKey(key);
 
@@ -165,7 +214,12 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   ttl<K extends keyof KV>(key: K): number | undefined {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      const ttl = this.browserStorage.run({ type: 'ttl', key: String(key) });
+      return typeof ttl === 'number' ? ttl : undefined;
+    }
 
     if (this.cleanupIfExpired(key)) {
       return undefined;
@@ -194,7 +248,11 @@ export abstract class TaonBaseKvSyncRepository<
   }
 
   getAllData(): Partial<KV> {
-    //#region @backendFunc
+    //#region @websqlFunc
+
+    if (UtilsOs.isWebSQL) {
+      return this.browserStorage.run({ type: 'all' }) as Partial<KV>;
+    }
 
     for (const key of this.expirations.keys()) {
       this.cleanupIfExpired(key as keyof KV);

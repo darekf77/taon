@@ -23,10 +23,23 @@ import { createFetchExpressAdapter } from './express-fetch-adapter';
 import { ClassHelpers } from './helpers/class-helpers';
 import { Models } from './models';
 import { Symbols } from './symbols';
+import {
+  ensureLocalHttpControl,
+  registerLocalHttpBackend,
+} from './local-http-bridge';
+import { localHttpPublicBase, toLocalApiUrl } from './local-http-url';
+import { PageLocalCookieJar } from './local-http-cookies';
 //#endregion
 
 export class EndpointClient {
+  private pageCookieJar: PageLocalCookieJar | undefined;
+
   constructor(private ctx: EndpointContext) {}
+
+  async dispose(): Promise<void> {
+    if (this.pageCookieJar) await this.pageCookieJar.dispose();
+    this.pageCookieJar = undefined;
+  }
 
   //#region methods & getters / init client
   /**
@@ -79,49 +92,95 @@ export class EndpointClient {
     //#region handle electron ipc request
 
     if (UtilsOs.isElectron) {
-      const electronApi = (window as any).electron;
-      const ipcRenderer =
-        electronApi?.ipcRenderer ??
-        (window as any).require?.('electron')?.ipcRenderer;
+      const electronApi = (
+        window as Window & {
+          electron?: {
+            taonRequest?: (payload: {
+              contextName: string;
+              origin: string;
+              url: string;
+              method: string;
+              credentials: RequestCredentials;
+              headers: [string, string][];
+              body: ArrayBuffer | null;
+            }) => Promise<
+              | {
+                  status: number;
+                  statusText: string;
+                  headers: [string, string][];
+                  body: ArrayBuffer | null;
+                }
+              | Error
+            >;
+          };
+        }
+      ).electron;
+      const dispatch = async (request: Request): Promise<Response> => {
+        if (typeof electronApi?.taonRequest !== 'function') {
+          throw new Error(
+            '[taon HTTP] Dedicated Electron preload taonRequest API is unavailable.',
+          );
+        }
+        const arrayBuffer = UtilsHttp.HttpMethodsWithoutBodySupport.includes(
+          request.method?.toLowerCase() as UtilsHttp.Method,
+        )
+          ? null
+          : await request.arrayBuffer();
+        const payload = {
+          contextName: ctx.contextName,
+          origin: ctx.uriOrigin,
+          url: request.url,
+          method: request.method,
+          credentials: request.credentials,
+          headers: (() => {
+            const result: [string, string][] = [];
+            request.headers.forEach((value, name) => {
+              result.push([name, value]);
+            });
+            return result;
+          })(),
+          body: arrayBuffer && arrayBuffer.byteLength ? arrayBuffer : null,
+        };
 
+        const responsePayload = await electronApi.taonRequest(payload);
+
+        if (responsePayload instanceof Error) {
+          throw responsePayload;
+        }
+
+        return new Response(responsePayload.body ?? null, {
+          status: responsePayload.status,
+          statusText: responsePayload.statusText,
+          headers: responsePayload.headers,
+        });
+      };
+      const useLocalHttp = !ctx.isRemoteHost && ctx.config.localHttp !== false;
+      const publicBase = useLocalHttp ? localHttpPublicBase(ctx) : undefined;
+      if (useLocalHttp) {
+        registerLocalHttpBackend({
+          publicBase,
+          context: ctx.contextNameForCommunication,
+          backendBase: ctx.host,
+          dispatch,
+          ready: () => ctx.localHttpReady,
+        });
+      }
       Resource.registerTransport(
         'ipc-electron',
         async (url, init) => {
-          const request = new Request(url, init);
-          const arrayBuffer = UtilsHttp.HttpMethodsWithoutBodySupport.includes(
-            request.method?.toLowerCase() as UtilsHttp.Method,
-          )
-            ? null
-            : await request.arrayBuffer();
-          const payload = {
-            contextName: ctx.contextName,
-            origin: ctx.uriOrigin,
-            url: request.url,
-            method: request.method,
-            headers: (() => {
-              const result: [string, string][] = [];
-              request.headers.forEach((value, name) => {
-                result.push([name, value]);
-              });
-              return result;
-            })(),
-            body: arrayBuffer && arrayBuffer.byteLength ? arrayBuffer : null,
-          };
-
-          const responsePayload =
-            typeof electronApi?.taonRequest === 'function'
-              ? await electronApi.taonRequest(payload)
-              : await ipcRenderer.invoke('taon-request', payload);
-
-          if (responsePayload instanceof Error) {
-            throw responsePayload;
-          }
-
-          return new Response(responsePayload.body ?? null, {
-            status: responsePayload.status,
-            statusText: responsePayload.statusText,
-            headers: responsePayload.headers,
-          });
+          if (!useLocalHttp || !ctx.localHttpReady)
+            return dispatch(new Request(url, init));
+          await ensureLocalHttpControl(publicBase);
+          const requestUrl = new URL(url);
+          return fetch(
+            toLocalApiUrl(
+              publicBase,
+              ctx.contextNameForCommunication,
+              ctx.host,
+              requestUrl.pathname + requestUrl.search,
+            ),
+            init,
+          );
         },
         ctx.uriOrigin,
       );
@@ -130,10 +189,45 @@ export class EndpointClient {
 
     if (UtilsOs.isWebSQL) {
       // Helpers.info('registering websql express adapter')
-      const handler = createFetchExpressAdapter(ctx.expressApp);
+      this.pageCookieJar ??= new PageLocalCookieJar(
+        `taon:${ctx.appId || new URL(document.baseURI).pathname}:${ctx.contextName}`,
+        location.protocol === 'https:' ||
+          ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname),
+      );
+      const handler = this.pageCookieJar.wrap(
+        createFetchExpressAdapter(
+          ctx.expressApp,
+          this.pageCookieJar.adapterOptions,
+        ),
+      );
+      const useLocalHttp = !ctx.isRemoteHost && ctx.config.localHttp !== false;
+      const publicBase = useLocalHttp ? localHttpPublicBase(ctx) : undefined;
+      if (useLocalHttp) {
+        registerLocalHttpBackend({
+          publicBase,
+          context: ctx.contextNameForCommunication,
+          backendBase: ctx.host,
+          dispatch: handler,
+          ready: () => ctx.localHttpReady,
+        });
+      }
       Resource.registerTransport(
         'js-mock',
-        async (url, init) => handler(new Request(url, init)),
+        async (url, init) => {
+          if (!useLocalHttp || !ctx.localHttpReady)
+            return handler(new Request(url, init));
+          await ensureLocalHttpControl(publicBase);
+          const requestUrl = new URL(url);
+          return fetch(
+            toLocalApiUrl(
+              publicBase,
+              ctx.contextNameForCommunication,
+              ctx.host,
+              requestUrl.pathname + requestUrl.search,
+            ),
+            init,
+          );
+        },
         ctx.uriOrigin,
       );
     }

@@ -7,8 +7,11 @@ import {
 } from 'ng2-rest/src';
 import { Observable } from 'rxjs';
 import { crossPlatformPath, fse, path } from 'tnp-core/src';
+import { UtilsOs } from 'tnp-core/src';
+import { Readable } from 'node:stream'; // @backend
 
 import { TaonMiddleware } from '../decorators/classes/middleware-decorator';
+import { requestToFormData } from '../helpers/express-request-to-form-data';
 
 import {
   TaonBaseMiddleware,
@@ -30,6 +33,38 @@ export class TaonBaseFileUploadMiddleware extends TaonBaseMiddleware {
     { req, res, next }: TaonServerMiddlewareInterceptOptions,
     { methodName, expressPath }: TaonAdditionalMiddlewareMethodInfo,
   ): Promise<void> {
+    if ('raw' in req && req.raw instanceof Request) {
+      if (UtilsOs.isRunningInCloudflareWorker()) {
+        next();
+        return;
+      }
+      //#region @websqlOnly
+      if (UtilsOs.isWebSQL) {
+        await requestToFormData(req);
+        next();
+        return;
+      }
+      //#endregion
+      //#region @backend
+      const incoming = Object.assign(
+        Readable.from([new Uint8Array(await req.raw.arrayBuffer())]),
+        req,
+      );
+      await new Promise<void>((resolve, reject) => {
+        this.middleware()(incoming, res, error => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          req.files = incoming.files;
+          req.body = incoming.body;
+          next();
+          resolve();
+        });
+      });
+      return;
+      //#endregion
+    }
     return this.middleware()(req, res, next);
   }
 

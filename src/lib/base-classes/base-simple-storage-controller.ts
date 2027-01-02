@@ -22,10 +22,13 @@ import { Body, Path, Query } from '../decorators/http/http-params-decorators';
 import type { EndpointContext } from '../endpoint-context';
 import type { ContextsEndpointStorage } from '../endpoint-context-storage';
 import type { Models, MulterFileUploadResponse } from '../models';
+import { requestToFormData } from '../helpers/express-request-to-form-data';
+import { ClassHelpers } from '../helpers/class-helpers';
 
 import { TaonBaseController } from './base-controller';
 import { TaonBaseFileUploadMiddleware } from './base-file-upload.middleware';
 import { TaonBaseInjector } from './base-injector';
+import { BrowserStorageBackend } from './browser-storage-backend';
 //#endregion
 
 /**
@@ -38,6 +41,14 @@ export class TaonBaseSimpleStorageController<
   UPLOAD_FILE_QUERY_PARAMS = {},
   CONTOROLLER = any,
 > extends TaonBaseController<UPLOAD_FILE_QUERY_PARAMS, CONTOROLLER> {
+  private browserObjects: BrowserStorageBackend | undefined;
+
+  /** @internal */
+  async disposeBrowserStorage(): Promise<void> {
+    if (this.browserObjects) await this.browserObjects.dispose();
+    this.browserObjects = undefined;
+  }
+
   //#region upload form data to server
 
   /**
@@ -54,12 +65,45 @@ export class TaonBaseSimpleStorageController<
     @Body() formData: FormData,
     @Query() queryParams?: UPLOAD_FILE_QUERY_PARAMS,
   ): Models.Http.Response<MulterFileUploadResponse[]> {
-    //#region @backendFunc
+    //#region @websqlFunc
 
     return async (req, res) => {
       const resolvedQueryParams =
         queryParams || ({} as UPLOAD_FILE_QUERY_PARAMS);
 
+      //#region @websqlOnly
+      if (UtilsOs.isWebSQL) {
+        const parsed = await requestToFormData(req);
+        if (!parsed.files.length) throw new Error('No file(s) received');
+        const controller = ClassHelpers.getName(this);
+        this.browserObjects ??= new BrowserStorageBackend(
+          `taon:${this.ctx.appId || new URL(document.baseURI).pathname}:${this.ctx.contextName}:${controller}:simple`,
+          controller,
+        );
+        const uploaded: MulterFileUploadResponse[] = [];
+        for (const file of parsed.files) {
+          if (file.bytes === undefined)
+            throw new Error('Missing buffered browser upload.');
+          const savedAs = `${crypto.randomUUID()}-${this.sanitizeR2FileName(file.fileName)}`;
+          await this.browserObjects.upload(savedAs, file.bytes, {
+            fileName: file.fileName,
+            contentType: file.mimeType,
+          });
+          const result: MulterFileUploadResponse = {
+            ok: true,
+            originalName: file.fileName,
+            savedAs,
+            size: file.bytes.byteLength,
+            mimetype: file.mimeType,
+          };
+          await this.afterFileUploadAction(result, resolvedQueryParams);
+          uploaded.push(result);
+        }
+        return uploaded;
+      }
+      //#endregion
+
+      //#region @backend
       if (UtilsOs.isRunningInCloudflareWorker()) {
         const uploadedFiles = await this.uploadFormDataFilesToR2(formData);
 
@@ -95,6 +139,7 @@ export class TaonBaseSimpleStorageController<
       }
 
       return responseArr;
+      //#endregion
     };
 
     //#endregion

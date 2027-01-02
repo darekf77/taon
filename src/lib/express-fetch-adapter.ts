@@ -69,6 +69,14 @@ interface RouteEntry {
 
 export type FetchExpressHandler = (request: Request) => Promise<Response>;
 
+export interface FetchExpressAdapterOptions {
+  onSetCookies?: (
+    cookies: readonly string[],
+    request: Request,
+  ) => void | Promise<void>;
+  cookieHeader?: (request: Request) => string | Promise<string>;
+}
+
 interface RequestPayload {
   body?: any;
   rawBody?: Uint8Array;
@@ -86,11 +94,30 @@ type WorkerInitializer = (
 
 function collectionToObject<T>(collection: {
   forEach(callback: (value: T, key: string) => void): void;
-}): Record<string, T> {
-  const result: Record<string, T> = Object.create(null);
+}): Record<string, T>;
+function collectionToObject<T>(
+  collection: {
+    forEach(callback: (value: T, key: string) => void): void;
+  },
+  multiple: true,
+): Record<string, T | T[]>;
+function collectionToObject<T>(
+  collection: {
+    forEach(callback: (value: T, key: string) => void): void;
+  },
+  multiple = false,
+): Record<string, T | T[]> {
+  const result: Record<string, T | T[]> = Object.create(null);
 
   collection.forEach((value, key) => {
-    result[key] = value;
+    if (multiple && Object.prototype.hasOwnProperty.call(result, key)) {
+      const previous = result[key];
+      result[key] = Array.isArray(previous)
+        ? [...previous, value]
+        : [previous, value];
+    } else {
+      result[key] = value;
+    }
   });
 
   return result;
@@ -185,8 +212,10 @@ export function corsHeaders(
 //#region helpers middleware / parse cookies
 export function parseCookies(
   cloudflareRequest: Request,
+  cookieOverride?: string,
 ): Record<string, string> {
-  const cookieHeader = cloudflareRequest.headers.get('cookie') || '';
+  const cookieHeader =
+    cookieOverride ?? cloudflareRequest.headers.get('cookie') ?? '';
 
   return Object.fromEntries(
     cookieHeader
@@ -230,7 +259,7 @@ export async function parseBody(
     contentType.includes('application/x-www-form-urlencoded')
   ) {
     const form = await request.formData();
-    return collectionToObject(form);
+    return collectionToObject(form, true);
   }
 
   if (contentType.includes('application/json')) {
@@ -390,7 +419,7 @@ async function readFetchPayload(request: Request): Promise<RequestPayload> {
     }
     case 'multipart/form-data':
     case 'application/x-www-form-urlencoded': {
-      const body = collectionToObject(await clone.formData());
+      const body = collectionToObject(await clone.formData(), true);
       if (type !== 'multipart/form-data') return { body };
       return {
         body,
@@ -401,8 +430,16 @@ async function readFetchPayload(request: Request): Promise<RequestPayload> {
       const rawBody = new Uint8Array(await clone.arrayBuffer());
       return { body: rawBody, rawBody };
     }
-    default:
-      return { body: (await clone.text()) || undefined };
+    default: {
+      const rawBody = new Uint8Array(await clone.arrayBuffer());
+      return {
+        body:
+          !type || type.startsWith('text/')
+            ? new TextDecoder().decode(rawBody) || undefined
+            : rawBody,
+        rawBody,
+      };
+    }
   }
 }
 
@@ -422,8 +459,12 @@ function createExpressRequest(
   url: URL,
   { body, rawBody }: RequestPayload,
   worker: boolean,
+  cookieHeader?: string,
 ) {
-  const get = (name: string) => raw.headers.get(name) ?? undefined;
+  const get = (name: string) =>
+    name.toLowerCase() === 'cookie' && cookieHeader !== undefined
+      ? cookieHeader
+      : (raw.headers.get(name) ?? undefined);
   const forwarded = get('x-forwarded-for') || '';
   const contentType = get('content-type') || '';
   const originalUrl = url.pathname + url.search;
@@ -439,10 +480,13 @@ function createExpressRequest(
     hostname: url.hostname,
     host: url.host,
     secure: url.protocol === 'https:',
-    headers: collectionToObject(raw.headers),
-    query: collectionToObject(url.searchParams),
+    headers: {
+      ...collectionToObject(raw.headers),
+      ...(cookieHeader !== undefined ? { cookie: cookieHeader } : {}),
+    },
+    query: collectionToObject(url.searchParams, true),
     params: {},
-    cookies: parseCookies(raw),
+    cookies: parseCookies(raw, cookieHeader),
     get,
     header: get,
     accepts: (type: string) => (get('accept') || '').includes(type),
@@ -470,11 +514,18 @@ export function createFakeExpressApp(fakeServerOpt?: {
   const routes: RouteEntry[] = [];
 
   const app: any = async (req: any, res: any) => {
-    const route = routes.find(route => {
-      return (
-        route.method === req.method.toUpperCase() && route.regex.test(req.path)
-      );
-    });
+    const route =
+      routes.find(route => {
+        return (
+          route.method === req.method.toUpperCase() &&
+          route.regex.test(req.path)
+        );
+      }) ||
+      (req.method === 'HEAD'
+        ? routes.find(
+            route => route.method === 'GET' && route.regex.test(req.path),
+          )
+        : undefined);
 
     const handlers: Handler[] = [];
 
@@ -576,6 +627,7 @@ class FakeExpressResponse {
   private readonly worker: boolean;
 
   private readonly headers: Headers;
+  private setCookies: string[] = [];
 
   private finish!: () => void;
 
@@ -610,6 +662,11 @@ class FakeExpressResponse {
 
   //#region headers
   setHeader(name: string, value: any) {
+    if (name.toLowerCase() === 'set-cookie') {
+      this.setCookies = Array.isArray(value)
+        ? value.map(String)
+        : [String(value)];
+    }
     this.headers.set(name, String(value));
     return this;
   }
@@ -649,6 +706,7 @@ class FakeExpressResponse {
 
   //#region methods / append
   append(name: string, value: string) {
+    if (name.toLowerCase() === 'set-cookie') this.setCookies.push(value);
     this.headers.append(name, value);
     return this;
   }
@@ -776,6 +834,13 @@ class FakeExpressResponse {
       headers: this.headers,
     });
   }
+
+  takeCookies(): readonly string[] {
+    const values = this.setCookies.slice();
+    this.headers.delete('set-cookie');
+    this.headers.delete('set-cookie2');
+    return values;
+  }
   //#endregion
 }
 //#endregion
@@ -791,6 +856,7 @@ async function dispatchRequest(
     env: any;
     onError: (error: unknown, res: FakeExpressResponse) => void;
   },
+  options?: FetchExpressAdapterOptions,
 ): Promise<Response> {
   let parsed: RequestPayload;
   try {
@@ -809,7 +875,14 @@ async function dispatchRequest(
   }
 
   const url = new URL(request.url);
-  const req = createExpressRequest(request, url, parsed, !!worker);
+  const cookieHeader = await options?.cookieHeader?.(request);
+  const req = createExpressRequest(
+    request,
+    url,
+    parsed,
+    !!worker,
+    cookieHeader,
+  );
   const res = new FakeExpressResponse(worker?.headers);
   try {
     if (worker) await worker.initialize(url.origin, req, res, worker.env);
@@ -830,13 +903,30 @@ async function dispatchRequest(
     }
     worker.onError(error, res);
   }
+  if (options?.onSetCookies)
+    await options.onSetCookies(res.takeCookies(), request);
   return res.toResponse(request.method);
 }
 
 export function createFetchExpressAdapter(
   app: Application,
+  options?: FetchExpressAdapterOptions,
 ): FetchExpressHandler {
-  return request => dispatchRequest(app, request, readFetchPayload(request));
+  return request =>
+    dispatchRequest(
+      app,
+      request,
+      readFetchPayload(request),
+      undefined,
+      options,
+    );
+}
+
+export function matchesFetchExpressRoute(
+  route: string,
+  pathname: string,
+): boolean {
+  return compilePath(route).regex.test(pathname);
 }
 
 export function createWorkerAdapter(

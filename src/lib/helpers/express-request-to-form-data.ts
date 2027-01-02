@@ -1,5 +1,5 @@
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises'; // @esmRemove
+import { Readable } from 'node:stream'; // @backend
+import { pipeline } from 'node:stream/promises'; // @backend @esmRemove
 
 import { R2Bucket } from '@cloudflare/workers-types';
 import type express from 'express';
@@ -8,6 +8,9 @@ import { GlobalStorage, UtilsOs, UtilsTempFolder } from 'tnp-core/src';
 
 //#region models / taon uplaoded file
 export interface TaonUploadedFile {
+  /** Buffered WebSQL upload, never a filesystem path. */
+  bytes?: ArrayBuffer;
+
   /**
    * multipart/form-data field name.
    */
@@ -54,7 +57,12 @@ export interface TaonParsedFormData {
 export async function requestToFormData(
   req: express.Request,
 ): Promise<TaonParsedFormData> {
-  //#region @backendFunc
+  //#region @websqlFunc
+
+  const fetchRequest = (req as express.Request & { raw?: Request }).raw;
+  if (fetchRequest && !UtilsOs.isRunningInCloudflareWorker()) {
+    return nativeRequestToFormData(fetchRequest);
+  }
 
   if (UtilsOs.isRunningInCloudflareWorker()) {
     return await cloudflareRequestToFormData(req);
@@ -67,6 +75,68 @@ export async function requestToFormData(
   //#endregion
 }
 //#endregion
+
+const parsedFetchForms = new WeakMap<Request, Promise<TaonParsedFormData>>();
+
+function nativeRequestToFormData(
+  request: Request,
+): Promise<TaonParsedFormData> {
+  let parsed = parsedFetchForms.get(request);
+  if (!parsed) {
+    parsed = parseNativeForm(request);
+    parsedFetchForms.set(request, parsed);
+  }
+  return parsed;
+}
+
+async function parseNativeForm(request: Request): Promise<TaonParsedFormData> {
+  //#region @websqlFunc
+  const native = await request.formData();
+  const formData = new FormData();
+  const files: TaonUploadedFile[] = [];
+  let totalBytes = 0;
+  const entries: Array<[string, FormDataEntryValue]> = [];
+  native.forEach((value, fieldName) => entries.push([fieldName, value]));
+  for (const [fieldName, value] of entries) {
+    if (typeof value === 'string') {
+      formData.append(fieldName, value);
+      continue;
+    }
+    totalBytes += value.size;
+    if (files.length >= 100 || totalBytes > 64 * 1024 * 1024) {
+      throw Object.assign(
+        new Error('[taon upload] Buffered multipart upload limit exceeded.'),
+        { status: 413 },
+      );
+    }
+    const bytes = await value.arrayBuffer();
+    const tempKeyOrPath = `browser-upload:${crypto.randomUUID()}`;
+    const uploaded: TaonUploadedFile = {
+      fieldName,
+      fileName: value.name,
+      originalFileName: value.name,
+      mimeType: value.type || 'application/octet-stream',
+      tempKeyOrPath,
+    };
+    if (UtilsOs.isWebSQL) {
+      uploaded.bytes = bytes;
+    } else {
+      //#region @backend
+      const tempFolder = await UtilsTempFolder.getPath({
+        prefix: 'taon-form-data',
+        everytimeNew: true,
+        deleteAfterDays: 1,
+      });
+      await fse.ensureDir(tempFolder);
+      uploaded.tempKeyOrPath = path.join(tempFolder, crypto.randomUUID());
+      await fse.writeFile(uploaded.tempKeyOrPath, new Uint8Array(bytes));
+      //#endregion
+    }
+    files.push(uploaded);
+  }
+  return { formData, files };
+  //#endregion
+}
 
 //#region node express request to form data
 async function nodeExpressRequestToFormData(

@@ -1,6 +1,6 @@
 //#region imports
 import { Translation } from '@taon-dev/i18n/src';
-import type { ipcMain } from 'electron'; // @backend
+import type { ipcMain, IpcMainInvokeEvent } from 'electron'; // @backend
 import type { Application } from 'express';
 import { JSON10 } from 'json10/src';
 import { encodeMapping, FetchResponseType } from 'ng2-rest/src';
@@ -17,7 +17,12 @@ import { ParamConfig } from './config/param-config';
 import { localFileLangHeader } from './constants';
 import type { EndpointContext } from './endpoint-context';
 import { EntityProcess } from './entity-process';
-import { createFetchExpressAdapter } from './express-fetch-adapter';
+import {
+  createFetchExpressAdapter,
+  matchesFetchExpressRoute,
+} from './express-fetch-adapter';
+import { localHttpOrigin, localHttpPublicBase } from './local-http-url';
+import { parseLocalCookie } from './local-http-cookies';
 import {
   ExpressNextFunction,
   ExpressRequest,
@@ -43,6 +48,7 @@ const electronTaonContexts = new Map<
   {
     origin: string;
     handler: (request: Request) => Promise<Response>;
+    ctx: EndpointContext;
   }
 >();
 let electronIpcHandlerRegistered = false;
@@ -57,6 +63,7 @@ function registerElectronContext(ctx: EndpointContext): void {
   electronTaonContexts.set(contextName, {
     origin: ctx.uriOrigin,
     handler: createFetchExpressAdapter(ctx.expressApp),
+    ctx,
   });
 
   if (electronIpcHandlerRegistered) {
@@ -65,69 +72,181 @@ function registerElectronContext(ctx: EndpointContext): void {
 
   electronIpcHandlerRegistered = true;
   const electron = require('electron');
-  electron.ipcMain.handle('taon-request', async (event: any, payload: any) => {
-    if (!payload || typeof payload !== 'object') {
-      throw new Error('[taon] Invalid Electron IPC request payload.');
-    }
+  electron.ipcMain.handle(
+    'taon-request',
+    async (event: IpcMainInvokeEvent, payload: unknown) => {
+      if (
+        !payload ||
+        typeof payload !== 'object' ||
+        !('contextName' in payload) ||
+        typeof payload.contextName !== 'string' ||
+        !('origin' in payload) ||
+        typeof payload.origin !== 'string' ||
+        !('url' in payload) ||
+        typeof payload.url !== 'string' ||
+        !('method' in payload) ||
+        typeof payload.method !== 'string' ||
+        !('headers' in payload) ||
+        !Array.isArray(payload.headers) ||
+        !payload.headers.every(
+          (pair: unknown): pair is [string, string] =>
+            Array.isArray(pair) &&
+            pair.length === 2 &&
+            pair.every(value => typeof value === 'string'),
+        ) ||
+        !('body' in payload) ||
+        !(payload.body === null || payload.body instanceof ArrayBuffer)
+      ) {
+        throw new Error('[taon] Invalid Electron IPC request payload.');
+      }
 
-    const registered = electronTaonContexts.get(payload.contextName);
-    if (!registered) {
-      throw new Error(
-        `[taon] Unknown Electron Taon context "${payload.contextName}".`,
-      );
-    }
+      const registered = electronTaonContexts.get(payload.contextName);
+      if (!registered) {
+        throw new Error(
+          `[taon] Unknown Electron Taon context "${payload.contextName}".`,
+        );
+      }
 
-    if (
-      payload.origin !== registered.origin ||
-      typeof payload.url !== 'string' ||
-      typeof payload.method !== 'string'
-    ) {
-      throw new Error('[taon] Invalid Electron Taon request.');
-    }
+      if (
+        payload.origin !== registered.origin ||
+        typeof payload.url !== 'string' ||
+        typeof payload.method !== 'string'
+      ) {
+        throw new Error('[taon] Invalid Electron Taon request.');
+      }
 
-    const requestUrl = new URL(payload.url);
-    if (requestUrl.origin !== new URL(registered.origin).origin) {
-      throw new Error('[taon] Electron request origin is not permitted.');
-    }
+      const requestBody =
+        payload.body instanceof ArrayBuffer ? payload.body : null;
+      const requestUrl = new URL(payload.url);
+      if (requestUrl.origin !== new URL(registered.origin).origin) {
+        throw new Error('[taon] Electron request origin is not permitted.');
+      }
 
-    const headers = new Headers(payload.headers || []);
-    const body =
-      payload.body == null ? undefined : new Uint8Array(payload.body);
+      const senderFrame = event.senderFrame;
+      const publicBase = new URL(localHttpPublicBase(registered.ctx));
+      if (
+        !senderFrame ||
+        senderFrame !== event.sender.mainFrame ||
+        localHttpOrigin(new URL(senderFrame.url)) !==
+          localHttpOrigin(publicBase) ||
+        !new URL(senderFrame.url).pathname.startsWith(publicBase.pathname) ||
+        !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(
+          payload.method,
+        ) ||
+        !registered.ctx.activeRoutes.some(
+          route =>
+            (route.method.toUpperCase() === payload.method ||
+              (payload.method === 'HEAD' &&
+                route.method.toUpperCase() === 'GET')) &&
+            matchesFetchExpressRoute(route.expressPath, requestUrl.pathname),
+        ) ||
+        (requestBody !== null && requestBody.byteLength > 64 * 1024 * 1024)
+      ) {
+        throw new Error(
+          '[taon] Electron sender, method, route or payload is not permitted.',
+        );
+      }
+      const headers = new Headers(payload.headers);
+      for (const name of [
+        'cookie',
+        'set-cookie',
+        'host',
+        'connection',
+        'content-length',
+      ])
+        headers.delete(name);
+      const privatePrefix = `/${encodeURIComponent(registered.ctx.appId || registered.ctx.contextName)}/${encodeURIComponent(registered.ctx.contextName)}`;
+      const privateCookieUrl = `https://taon-local.invalid${privatePrefix}${requestUrl.pathname}`;
+      const omitCredentials =
+        'credentials' in payload && payload.credentials === 'omit';
+      if (!omitCredentials) {
+        const cookies: Electron.Cookie[] =
+          await event.sender.session.cookies.get({ url: privateCookieUrl });
+        const header = cookies
+          .map(cookie => `${cookie.name}=${cookie.value}`)
+          .join('; ');
+        if (header) headers.set('cookie', header);
+      }
+      const body =
+        requestBody === null ? undefined : new Uint8Array(requestBody);
 
-    const request = new Request(requestUrl, {
-      method: payload.method,
-      headers,
-      body: UtilsHttp.HttpMethodsWithoutBodySupport.includes(
-        payload.method?.toLowerCase() as UtilsHttp.Method,
-      )
-        ? undefined
-        : body,
-    });
+      const request = new Request(requestUrl, {
+        method: payload.method,
+        headers,
+        credentials: omitCredentials ? 'omit' : 'include',
+        body: UtilsHttp.HttpMethodsWithoutBodySupport.includes(
+          payload.method?.toLowerCase() as UtilsHttp.Method,
+        )
+          ? undefined
+          : body,
+      });
 
-    const response = await registered.handler(request);
-    return {
-      status: response.status,
-      statusText: response.statusText,
-      headers: (() => {
-        const result: [string, string][] = [];
-        response.headers.forEach((value, name) => {
-          result.push([name, value]);
-        });
-        return result;
-      })(),
-      body:
-        response.status === 204 ||
-        response.status === 205 ||
-        response.status === 304
-          ? null
-          : await response.arrayBuffer(),
-    };
-  });
+      const handler = createFetchExpressAdapter(registered.ctx.expressApp, {
+        onSetCookies: async (values, cookieRequest) => {
+          if (omitCredentials) return;
+          for (const value of values) {
+            const cookie = parseLocalCookie(
+              value,
+              new URL(cookieRequest.url),
+              true,
+            );
+            if (!cookie) continue;
+            const cookieUrl = `https://taon-local.invalid${privatePrefix}${cookie.path}`;
+            if (cookie.expiresAt !== null && cookie.expiresAt <= Date.now()) {
+              await event.sender.session.cookies.remove(cookieUrl, cookie.name);
+            } else {
+              await event.sender.session.cookies.set({
+                url: cookieUrl,
+                name: cookie.name,
+                value: cookie.value,
+                path: `${privatePrefix}${cookie.path}`,
+                httpOnly: cookie.httpOnly,
+                secure: cookie.secure,
+                sameSite:
+                  cookie.sameSite === 'none'
+                    ? 'no_restriction'
+                    : cookie.sameSite,
+                ...(cookie.expiresAt !== null
+                  ? { expirationDate: cookie.expiresAt / 1000 }
+                  : {}),
+              });
+            }
+          }
+        },
+      });
+      const response = await handler(request);
+      return {
+        status: response.status,
+        statusText: response.statusText,
+        headers: (() => {
+          const result: [string, string][] = [];
+          response.headers.forEach((value, name) => {
+            result.push([name, value]);
+          });
+          return result;
+        })(),
+        body:
+          payload.method === 'HEAD' ||
+          response.status === 204 ||
+          response.status === 205 ||
+          response.status === 304
+            ? null
+            : await response.arrayBuffer(),
+      };
+    },
+  );
   //#endregion
 }
 
 export class EndpointServer {
   constructor(private ctx: EndpointContext) {}
+
+  /** @internal */
+  dispose(): void {
+    if (electronTaonContexts.get(this.ctx.contextName)?.ctx === this.ctx) {
+      electronTaonContexts.delete(this.ctx.contextName);
+    }
+  }
 
   //#region API / init server
   public initServer(
@@ -621,7 +740,7 @@ export class EndpointServer {
     );
     const isRequestBinary =
       requestContentType.split(';')[0].trim().toLowerCase() ===
-      'application/octet-stream';
+        'application/octet-stream' || req.body instanceof Uint8Array;
 
     if (isRequestFormData) {
       const { files, formData } = await requestToFormData(req);

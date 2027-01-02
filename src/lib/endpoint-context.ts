@@ -239,6 +239,8 @@ export class EndpointContext {
    * available after init()
    */
   public config: Models.ContextOptions<any, any, any, any, any, any, any, any>;
+  /** @internal */
+  public localHttpReady = false;
   //#endregion
 
   //#endregion
@@ -1127,11 +1129,40 @@ export class EndpointContext {
   //#region methods & getters / destroy
   async destroy(): Promise<void> {
     //#region @websqlFunc
+    this.localHttpReady = false;
+    if (typeof window !== 'undefined') {
+      const { unregisterLocalHttpBackend } =
+        await import('./local-http-bridge');
+      unregisterLocalHttpBackend(this.contextNameForCommunication);
+      await this.endpointClient.dispose();
+    }
+    const { TaonBaseKvRepository } =
+      await import('./base-classes/base-kv-repository');
+    for (const repository of this.getClassesInstancesArrBy(
+      Models.ClassType.REPOSITORY,
+    )) {
+      if (repository instanceof TaonBaseKvRepository)
+        await repository.disposeBrowserStorage();
+    }
+    const { TaonBaseStorageController } =
+      await import('./base-classes/base-storage-controller');
+    const { TaonBaseSimpleStorageController } =
+      await import('./base-classes/base-simple-storage-controller');
+    for (const controller of this.getClassesInstancesArrBy(
+      Models.ClassType.CONTROLLER,
+    )) {
+      if (controller instanceof TaonBaseStorageController)
+        await controller.storage.dispose();
+      if (controller instanceof TaonBaseSimpleStorageController)
+        await controller.disposeBrowserStorage();
+    }
+    this.endpointServer.dispose();
     if (this.connection) {
       await this.connection?.destroy();
       delete this.connection;
     }
 
+    //#region @backend
     if (this.serverTcpUdp) {
       const server = this.serverTcpUdp;
 
@@ -1162,6 +1193,7 @@ export class EndpointContext {
       this.sockets.clear();
       delete this.serverTcpUdp;
     }
+    //#endregion
     delete this.expressApp;
     this.logFramework && console.log(`Done destroying ${this.contextName}`);
     //#endregion

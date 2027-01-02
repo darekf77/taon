@@ -1,17 +1,19 @@
 import { createHash, webcrypto, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import path from 'node:path';
+import * as path from 'node:path';
 import { Readable } from 'node:stream';
 
 import type { R2Bucket, R2MultipartOptions, R2Object, R2UploadedPart } from '@cloudflare/workers-types';
-import fse from 'fs-extra';
+import * as fse from 'fs-extra';
 import type { HttpResponse, Ng2RestFetchRequestConfig } from 'ng2-rest/src';
 import { EMPTY } from 'rxjs';
+import { UtilsOs } from 'tnp-core/src';
 
 import type { ExpressRequest, ExpressResponse } from '../express-types';
 import { uploadFileInChunks } from '../helpers/upload-file-in-chunks';
 import type { TaonChunkedUploadTransport } from '../helpers/upload-file-in-chunks';
-import { parseBody } from '../middlewares/parse-body';
+import { parseBody } from '../express-fetch-adapter';
+import { ClassHelpers } from '../helpers/class-helpers';
 import type { Models } from '../models';
 
 import { TaonBaseStorageBackend } from './base-storage-backend';
@@ -236,11 +238,13 @@ describe('storage multipart uploads', () => {
 
   beforeEach(async () => {
     runtime.cloudflare = false;
+    vi.spyOn(UtilsOs, 'isRunningInCloudflareWorker').mockImplementation(() => runtime.cloudflare);
+    vi.spyOn(ClassHelpers, 'getName').mockReturnValue('TestStorageController');
     directory = await fse.promises.mkdtemp(path.join(tmpdir(), 'taon-multipart-test-'));
     r2 = mockR2();
     controller = new StorageController();
     Object.defineProperty(controller, 'ctx', {
-      value: { bucketFileDbLocationBase: directory, R2: r2.bucket },
+      value: { dbLocation: { bucketFileDbLocationBase: directory }, R2: r2.bucket },
     });
     backend = new TaonBaseStorageBackend(controller);
     afterUpload.mockClear();
@@ -560,7 +564,7 @@ describe('storage multipart uploads', () => {
     expect(await parseBody({
       method: req.method,
       headers: req.headers as import('@cloudflare/workers-types').Headers,
-      formData: vi.fn<import('@cloudflare/workers-types').Request['formData']>(),
+      formData: vi.fn<Request['formData']>(),
       text: () => req.text(),
     })).toBeUndefined();
     expect(req.bodyUsed).toBe(false);

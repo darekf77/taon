@@ -232,7 +232,7 @@ const createContextFn = <
       }
 
       overrideOptions = overrideOptions || {};
-      return await new Promise(async (resolve, reject) => {
+      {
         //#region init in set timeout
 
         ContextsEndpointStorage.Instance.set(endpointContextRef);
@@ -250,8 +250,7 @@ const createContextFn = <
             console.warn(
               `[taon] Context ${endpointContextRef.contextName} is not active context, skipping initialization.`,
             );
-            resolve(endpointContextRef);
-            return;
+            return endpointContextRef;
           }
         }
 
@@ -415,11 +414,23 @@ const createContextFn = <
             `${CoreModels.queryExtract} -- #${'end' + 'reg' + 'ion'} ${endpointContextRef.contextName}`,
           );
 
-        resolve(endpointContextRef);
+        if (
+          (UtilsOs.isWebSQL || UtilsOs.isElectron) &&
+          typeof window !== 'undefined' &&
+          !endpointContextRef.isRemoteHost &&
+          endpointContextRef.config.localHttp !== false
+        ) {
+          const { ensureLocalHttpControl } =
+            await import('./local-http-bridge');
+          const { localHttpPublicBase } = await import('./local-http-url');
+          await ensureLocalHttpControl(localHttpPublicBase(endpointContextRef));
+          endpointContextRef.localHttpReady = true;
+        }
+        return endpointContextRef;
         //#endregion
         // });
         //#endregion
-      });
+      }
     },
     /**
      * realtime communication with server

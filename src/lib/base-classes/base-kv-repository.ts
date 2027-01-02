@@ -12,6 +12,7 @@ import { TaonRepository } from '../decorators/classes/repository-decorator';
 import { ClassHelpers } from '../helpers/class-helpers';
 
 import { TaonBaseCustomRepository } from './base-custom-repository';
+import { browserKvNamespace, IndexedDbKv } from './browser-kv-storage';
 //#endregion
 
 //#region kv lowdb shape model
@@ -28,6 +29,24 @@ export const KVexpirationsDbMetaKey = '__kvMeta.expirations';
 export abstract class TaonBaseKvRepository<
   KV extends Record<string, any> = Record<string, any>,
 > extends TaonBaseCustomRepository {
+  private browserConnection: IndexedDbKv | undefined;
+
+  private get browserStorage(): IndexedDbKv {
+    return (this.browserConnection ??= new IndexedDbKv(
+      browserKvNamespace(
+        this.ctx.appId || new URL(document.baseURI).pathname,
+        this.ctx.contextName,
+        ClassHelpers.getName(this),
+      ),
+    ));
+  }
+
+  /** @internal */
+  async disposeBrowserStorage(): Promise<void> {
+    if (this.browserConnection) await this.browserConnection.dispose();
+    this.browserConnection = undefined;
+  }
+
   //#region lowdb for development
   private get isCloudflareKV(): boolean {
     return UtilsOs.isRunningInCloudflareWorker();
@@ -58,7 +77,9 @@ export abstract class TaonBaseKvRepository<
       return void 0;
     }
     //#region @backendFunc
-    return this.ctx.dbLocation.kvDbJsonLocationForClass(ClassHelpers.getName(this));
+    return this.ctx.dbLocation.kvDbJsonLocationForClass(
+      ClassHelpers.getName(this),
+    );
     //#endregion
   }
 
@@ -173,6 +194,15 @@ export abstract class TaonBaseKvRepository<
    * only new properies
    */
   async merge<K extends keyof KV>(key: K, currentValue: KV[K]): Promise<void> {
+    //#region @websqlOnly
+    await this.browserStorage.run({
+      type: 'merge',
+      key: String(key),
+      value: currentValue,
+      preserveExpiry: true,
+    });
+    return;
+    //#endregion
     //#region @backendFunc
     const existingValue = await this.get(key);
 
@@ -228,6 +258,15 @@ export abstract class TaonBaseKvRepository<
       ttlSeconds?: number;
     },
   ): Promise<void> {
+    //#region @websqlOnly
+    await this.browserStorage.run({
+      type: 'set',
+      key: String(key),
+      value,
+      ttlSeconds: options?.ttlSeconds,
+    });
+    return;
+    //#endregion
     //#region @backendFunc
     options = options || {};
 
@@ -267,6 +306,12 @@ export abstract class TaonBaseKvRepository<
 
   //#region api / get
   async get<K extends keyof KV>(key: K): Promise<KV[K] | undefined> {
+    //#region @websqlOnly
+    return (await this.browserStorage.run({
+      type: 'get',
+      key: String(key),
+    })) as KV[K] | undefined;
+    //#endregion
     //#region @backendFunc
 
     const normalizedKey = this.normalizeKey(key);
@@ -293,6 +338,10 @@ export abstract class TaonBaseKvRepository<
 
   //#region api / delete
   async delete<K extends keyof KV>(key: K): Promise<void> {
+    //#region @websqlOnly
+    await this.browserStorage.run({ type: 'delete', key: String(key) });
+    return;
+    //#endregion
     //#region @backendFunc
 
     const normalizedKey = this.normalizeKey(key);
@@ -315,6 +364,12 @@ export abstract class TaonBaseKvRepository<
 
   //#region api / has
   async has<K extends keyof KV>(key: K): Promise<boolean> {
+    //#region @websqlOnly
+    return (
+      (await this.browserStorage.run({ type: 'has', key: String(key) })) ===
+      true
+    );
+    //#endregion
     //#region @backendFunc
 
     if (this.isCloudflareKV) {
@@ -339,6 +394,14 @@ export abstract class TaonBaseKvRepository<
 
   //#region api / expire
   async expire<K extends keyof KV>(key: K, ttlSeconds: number): Promise<void> {
+    //#region @websqlOnly
+    await this.browserStorage.run({
+      type: 'expire',
+      key: String(key),
+      ttlSeconds,
+    });
+    return;
+    //#endregion
     //#region @backendFunc
 
     const normalizedKey = this.normalizeKey(key);
@@ -375,6 +438,13 @@ export abstract class TaonBaseKvRepository<
 
   //#region api / ttl
   async ttl<K extends keyof KV>(key: K): Promise<number | undefined> {
+    //#region @websqlOnly
+    const ttl = await this.browserStorage.run({
+      type: 'ttl',
+      key: String(key),
+    });
+    return typeof ttl === 'number' ? ttl : undefined;
+    //#endregion
     //#region @backendFunc
 
     const normalizedKey = this.normalizeKey(key);
@@ -428,6 +498,9 @@ export abstract class TaonBaseKvRepository<
 
   //#region api / get all data
   async getAllData(): Promise<Partial<KV>> {
+    //#region @websqlOnly
+    return (await this.browserStorage.run({ type: 'all' })) as Partial<KV>;
+    //#endregion
     //#region @backendFunc
 
     if (this.isCloudflareKV) {
