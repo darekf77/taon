@@ -58,7 +58,7 @@ export abstract class TaonBaseKvRepository<
       return void 0;
     }
     //#region @backendFunc
-    return this.ctx.kvDbJsonLocationForClass(ClassHelpers.getName(this));
+    return this.ctx.dbLocation.kvDbJsonLocationForClass(ClassHelpers.getName(this));
     //#endregion
   }
 

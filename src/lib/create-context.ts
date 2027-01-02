@@ -286,18 +286,18 @@ const createContextFn = <
           // );
           await UtilsSQLdbGraph.createDrawio(
             endpointContextRef.connection,
-            `${endpointContextRef.sqlLiteDbLocation}.drawio`,
+            `${endpointContextRef.dbLocation.sqlLiteDbLocation}.drawio`,
           );
 
           await UtilsSQLdbGraph.createText(endpointContextRef.connection, {
             showRelationNames: true,
-            absPathToTextFile: `${endpointContextRef.sqlLiteDbLocation}.schema.txt`,
+            absPathToTextFile: `${endpointContextRef.dbLocation.sqlLiteDbLocation}.schema.txt`,
           });
           await UtilsSQLdbGraph.createText(endpointContextRef.connection, {
             showRelationNames: false,
             showColumns: false,
             showColumnTypes: false,
-            absPathToTextFile: `${endpointContextRef.sqlLiteDbLocation}.overview.txt`,
+            absPathToTextFile: `${endpointContextRef.dbLocation.sqlLiteDbLocation}.overview.txt`,
           });
           task.done();
         }

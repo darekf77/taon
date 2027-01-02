@@ -28,7 +28,7 @@ import { TaonStorageMultipartBackend } from './base-storage-multipart-backend';
 export class TaonBaseStorageBackend {
   readonly multipart = new TaonStorageMultipartBackend(
     this,
-    () => this.ctx.bucketFileDbLocationBase,
+    () => this.ctx.dbLocation.bucketFileDbLocationBase,
   );
 
   // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
@@ -71,7 +71,7 @@ export class TaonBaseStorageBackend {
     }
 
     return crossPlatformPath([
-      this.ctx.bucketFileDbLocationBase,
+      this.ctx.dbLocation.bucketFileDbLocationBase,
       this.getFileRelativePathInBucket(fileRelativePath),
     ]);
   }

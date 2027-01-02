@@ -34,6 +34,7 @@ import {
 } from './constants';
 import { TaonBaseRepositoryClassName } from './constants';
 import { ContextAppStateBackend } from './context-db-app-state';
+import { DbLocation } from './db-location';
 import { TaonEntityOptions } from './decorators/classes/entity-decorator';
 import { TaonSubscriberOptions } from './decorators/classes/subscriber-decorator';
 import { EndpointClient } from './endpoint-client';
@@ -60,6 +61,8 @@ import { TaonAdmin } from './ui/taon-admin-mode-configuration/taon-admin.service
 export class EndpointContext {
   //#region fields
   static instanceID = 0;
+
+  public readonly dbLocation = new DbLocation(this);
 
   public readonly endpointServer = new EndpointServer(this);
 
@@ -410,6 +413,7 @@ export class EndpointContext {
     let databaseConfig: Models.DatabaseConfig = Models.DatabaseConfig.from({});
 
     if (this.isRunningInsideDocker) {
+      //#region resovle for taon cloud inside docker
       if (this.USE_MARIADB_MYSQL_IN_DOCKER) {
         // Helpers.info('Running in docker, using in mysql database');
         // // TODO auto resolve database config in docker
@@ -439,11 +443,11 @@ export class EndpointContext {
         ]);
         //#endregion
 
-        if (!Helpers.exists(path.dirname(this.sqlLiteDbLocation))) {
-          Helpers.mkdirp(path.dirname(this.sqlLiteDbLocation));
+        if (!Helpers.exists(path.dirname(this.dbLocation.sqlLiteDbLocation))) {
+          Helpers.mkdirp(path.dirname(this.dbLocation.sqlLiteDbLocation));
         }
         databaseConfig = databaseConfig = Models.DatabaseConfig.from({
-          location: this.sqlLiteDbLocation,
+          location: this.dbLocation.sqlLiteDbLocation,
           type: 'sqljs',
           useLocalForage: false,
           recreateMode: 'PRESERVE_DATA__RUN_MIGRATIONS',
@@ -464,6 +468,7 @@ export class EndpointContext {
         `);
         //#endregion
       }
+      //#endregion
     } else {
       //#region auto resolve db config
       this.logFramework &&
@@ -471,29 +476,6 @@ export class EndpointContext {
           `[taon][database] Automatically resolving database config for mode ${this.mode}`,
         );
       switch (this.mode) {
-        //#region resolve database config for backend-frontend(ipc-electron)
-        case 'backend-frontend(ipc-electron)':
-          let dbLocationInOs: string;
-          //#region @backend
-          if (UtilsOs.isElectron) {
-            dbLocationInOs = this.electronDbLocation;
-            if (!Helpers.exists(path.dirname(this.electronDbLocation))) {
-              Helpers.mkdirp(path.dirname(this.electronDbLocation));
-            }
-          }
-          //#endregion
-
-          databaseConfig = Models.DatabaseConfig.from({
-            location: UtilsOs.isElectron
-              ? dbLocationInOs
-              : `db-${this.contextName}.sqlite`,
-            type: 'sqljs',
-            recreateMode: 'DROP_DB__RUN_MIGRATIONS',
-            logging: this.logDb,
-          });
-          break;
-        //#endregion
-
         //#region  resolve database config for mode backend-frontend(websql)
         case 'backend-frontend(websql-electron)':
         case 'backend-frontend(websql)':
@@ -528,15 +510,17 @@ export class EndpointContext {
             logging: this.logDb,
           });
           break;
-
+        case 'backend-frontend(ipc-electron)':
         case 'backend-frontend(tcp+udp)':
-          if (!Helpers.exists(path.dirname(this.sqlLiteDbLocation))) {
-            Helpers.mkdirp(path.dirname(this.sqlLiteDbLocation));
+          if (
+            !Helpers.exists(path.dirname(this.dbLocation.sqlLiteDbLocation))
+          ) {
+            Helpers.mkdirp(path.dirname(this.dbLocation.sqlLiteDbLocation));
           }
 
           databaseConfig = Models.DatabaseConfig.from({
             database: `context-db-${this.contextName}`,
-            location: this.sqlLiteDbLocation,
+            location: this.dbLocation.sqlLiteDbLocation,
             type: 'sqljs',
             recreateMode: 'DROP_DB__RUN_MIGRATIONS',
             logging: this.logDb,
@@ -547,140 +531,6 @@ export class EndpointContext {
       //#endregion
     }
     return databaseConfig.databaseConfigTypeORM;
-    //#endregion
-  }
-  //#endregion
-
-  //#region methods & getters / sql lite db location
-  get sqlLiteDbLocation(): string {
-    //#region @backendFunc
-
-    if (this.frontendHostUri.origin.includes('://localhost:')) {
-      return crossPlatformPath([
-        process.cwd(),
-        `${Models.DatabasesFolder}/sqlite/sqlite-${this.contextName}.sqlite`,
-      ]);
-    }
-
-    return crossPlatformPath([
-      UtilsOs.getRealHomeDir(),
-      `.taon/databases-sqlite-for-apps/${
-        this.appId || _.snakeCase(process.cwd()).replace(/\_/, '.')
-      }/${this.contextName}.sqlite`,
-    ]);
-    //#endregion
-  }
-  //#endregion
-
-  //#region methods & getters / electron db location
-  get electronDbLocation(): string {
-    //#region @backendFunc
-    // if (this.frontendHostUri.origin.includes('://localhost:')) {
-    //   return crossPlatformPath([
-    //     process.cwd(),
-    //     `${Models.DatabasesFolder}/electron/electron-${this.contextName}.sqlite`,
-    //   ]);
-    // }
-
-    return crossPlatformPath([
-      UtilsOs.getRealHomeDir(),
-      `.taon/databases-for-electron-apps/${
-        this.appId || _.snakeCase(process.cwd()).replace(/\_/, '.')
-      }/${this.contextName}.sqlite`,
-    ]);
-    //#endregion
-  }
-  //#endregion
-
-  //#region methods & getters / kv db json location base
-  private get kvDbJsonLocationBase(): string {
-    //#region @backendFunc
-    let baseLocation: string;
-
-    if (this.frontendHostUri.origin.includes('://localhost:')) {
-      baseLocation = crossPlatformPath([
-        process.cwd(),
-        `${Models.DatabasesFolder}/kv`,
-      ]);
-    } else {
-      baseLocation = crossPlatformPath([
-        UtilsOs.getRealHomeDir(),
-        `.taon/databases-kv-for-apps/${
-          this.appId || _.snakeCase(process.cwd()).replace(/\_/, '.')
-        }`,
-      ]);
-    }
-
-    return baseLocation;
-    //#endregion
-  }
-  //#endregion
-
-  //#region methods & getters / kv db json location base
-  public get bucketFileDbLocationBase(): string {
-    //#region @backendFunc
-    let baseLocation: string;
-
-    if (this.frontendHostUri.origin.includes('://localhost:')) {
-      baseLocation = crossPlatformPath([
-        process.cwd(),
-        `${Models.DatabasesFolder}/bucket`,
-      ]);
-    } else {
-      baseLocation = crossPlatformPath([
-        UtilsOs.getRealHomeDir(),
-        `.taon/databases-bucket-for-apps/${
-          this.appId || _.snakeCase(process.cwd()).replace(/\_/, '.')
-        }`,
-      ]);
-    }
-
-    return baseLocation;
-    //#endregion
-  }
-  //#endregion
-
-  //#region methods & getters / kv db json location based folder location
-  get kvDbJsonLocationBaseFolderLocation(): string {
-    //#region @backendFunc
-    if (_.isFunction(this.kvDatabaseConfig?.dbLocationFn)) {
-      return crossPlatformPath(
-        path.dirname(
-          this.kvDatabaseConfig?.dbLocationFn({
-            contextName: this.contextName,
-            baseLocation: this.kvDbJsonLocationBase,
-            ctx: this,
-            cwd: this.cwd,
-            port: this.uriPort,
-            repositoryClassName: 'AnyTaonClassName',
-          }),
-        ),
-      );
-    }
-    return this.kvDbJsonLocationBase;
-    //#endregion
-  }
-  //#endregion
-
-  //#region methods & getters / get kv db json location for class
-  kvDbJsonLocationForClass(className: string): string {
-    //#region @backendFunc
-
-    if (_.isFunction(this.kvDatabaseConfig?.dbLocationFn)) {
-      return this.kvDatabaseConfig?.dbLocationFn({
-        contextName: this.contextName,
-        baseLocation: this.kvDbJsonLocationBase,
-        ctx: this,
-        cwd: this.cwd,
-        port: this.uriPort,
-        repositoryClassName: className,
-      });
-    }
-
-    return crossPlatformPath([
-      this.kvDbJsonLocationBaseFolderLocation,
-      `kv-${this.contextName}__${className}.json`,
-    ]);
     //#endregion
   }
   //#endregion
@@ -1326,8 +1176,8 @@ export class EndpointContext {
     }
 
     if (!UtilsOs.isRunningInCloudflareWorker()) {
-      if (!Helpers.exists(this.kvDbJsonLocationBaseFolderLocation)) {
-        Helpers.mkdirp(this.kvDbJsonLocationBaseFolderLocation);
+      if (!Helpers.exists(this.dbLocation.kvDbJsonLocationBaseFolderLocation)) {
+        Helpers.mkdirp(this.dbLocation.kvDbJsonLocationBaseFolderLocation);
       }
     }
 
@@ -1382,7 +1232,10 @@ export class EndpointContext {
           repo instanceof kvClass.TaonBaseKvRepository ||
           repo instanceof kvSyncClass.TaonBaseKvSyncRepository
         ) {
-          Helpers.writeJson(this.kvDbJsonLocationForClass(repoClassName), {});
+          Helpers.writeJson(
+            this.dbLocation.kvDbJsonLocationForClass(repoClassName),
+            {},
+          );
         }
       }
     }
